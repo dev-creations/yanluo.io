@@ -21,14 +21,39 @@ pub struct ContractSnapshot {
     pub logic_cases: BTreeMap<String, String>,
 }
 
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CanonicalStory {
     pub title: String,
     pub target_kind: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub env_overrides: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props_json: Option<String>,
     pub step_count: usize,
     pub steps_json: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cleanup_count: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cleanup_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CanonicalHttpCase {
+    pub expected_status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_body_contains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_json_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,6 +62,8 @@ pub struct CanonicalHttpContract {
     pub path: String,
     pub within_ms: Option<u64>,
     pub cases: BTreeMap<String, u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub case_assertions: BTreeMap<String, CanonicalHttpCase>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,6 +85,8 @@ pub struct CanonicalFunction {
     pub throws: Vec<String>,
     pub within_ms: Option<u64>,
     pub outcomes: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -143,6 +172,9 @@ impl ContractSnapshot {
                 }
             }
 
+            let mut assumes = func.assumes.clone();
+            assumes.sort();
+
             functions.insert(
                 func.name.clone(),
                 CanonicalFunction {
@@ -152,6 +184,7 @@ impl ContractSnapshot {
                     throws,
                     within_ms,
                     outcomes,
+                    assumes,
                 },
             );
         }
@@ -180,8 +213,23 @@ impl ContractSnapshot {
         for hc in &spec.http_contracts {
             let key = format!("{} {}", hc.method, hc.path);
             let mut cases = BTreeMap::new();
+            let mut case_assertions = BTreeMap::new();
             for c in &hc.cases {
                 cases.insert(c.name.clone(), c.expected_status);
+                let mut expected_body_contains = c.expected_body_contains.clone();
+                expected_body_contains.sort();
+                let mut expected_json_fields = c.expected_json_fields.clone();
+                expected_json_fields.sort();
+                case_assertions.insert(
+                    c.name.clone(),
+                    CanonicalHttpCase {
+                        expected_status: c.expected_status,
+                        request_body: c.request_body.clone(),
+                        request_content_type: c.request_content_type.clone(),
+                        expected_body_contains,
+                        expected_json_fields,
+                    },
+                );
             }
             http_contracts.insert(
                 key,
@@ -190,21 +238,31 @@ impl ContractSnapshot {
                     path: hc.path.clone(),
                     within_ms: hc.within_ms,
                     cases,
+                    case_assertions,
                 },
             );
         }
 
         let mut stories = BTreeMap::new();
         for st in &spec.stories {
+            let cleanup_json = if st.cleanup.is_empty() {
+                String::new()
+            } else {
+                serde_json::to_string(&st.cleanup).unwrap_or_default()
+            };
             stories.insert(
                 st.id.clone(),
                 CanonicalStory {
                     title: st.title.clone(),
                     target_kind: st.target_kind.clone(),
                     target: st.target.clone(),
+                    role: st.role.clone(),
                     env_overrides: st.env_overrides.clone(),
+                    props_json: st.props_json.clone(),
                     step_count: st.steps.len(),
                     steps_json: serde_json::to_string(&st.steps).unwrap_or_default(),
+                    cleanup_count: st.cleanup.len(),
+                    cleanup_json,
                 },
             );
         }
@@ -306,6 +364,23 @@ impl ContractSnapshot {
                             ),
                         });
                     }
+                    if old_fn.assumes != new_fn.assumes {
+                        changes.push(SnapshotChange {
+                            kind: "changed_assumes".into(),
+                            target: k.clone(),
+                            detail: format!(
+                                "@assumes in `{k}` changed ({:?} -> {:?})",
+                                old_fn.assumes, new_fn.assumes
+                            ),
+                        });
+                    }
+                    if old_fn.params != new_fn.params || old_fn.return_type != new_fn.return_type || old_fn.is_async != new_fn.is_async {
+                        changes.push(SnapshotChange {
+                            kind: "changed_signature".into(),
+                            target: k.clone(),
+                            detail: format!("Signature/params of `{k}` changed"),
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -398,11 +473,85 @@ impl ContractSnapshot {
                     target: k.clone(),
                     detail: format!("HTTP contract `{k}` removed"),
                 }),
-                Some(new_hc) if old_hc != new_hc => changes.push(SnapshotChange {
-                    kind: "changed_http_contract".into(),
-                    target: k.clone(),
-                    detail: format!("HTTP contract `{k}` changed"),
-                }),
+                Some(new_hc) if old_hc != new_hc => {
+                    let mut specific = false;
+                    if old_hc.within_ms != new_hc.within_ms {
+                        specific = true;
+                        changes.push(SnapshotChange {
+                            kind: "changed_http_timeout".into(),
+                            target: k.clone(),
+                            detail: format!(
+                                "HTTP time budget for `{k}` changed ({:?}ms -> {:?}ms)",
+                                old_hc.within_ms, new_hc.within_ms
+                            ),
+                        });
+                    }
+                    for (case_name, old_status) in &old_hc.cases {
+                        match new_hc.cases.get(case_name) {
+                            None => {
+                                specific = true;
+                                changes.push(SnapshotChange {
+                                    kind: "removed_http_case".into(),
+                                    target: format!("{k}::{case_name}"),
+                                    detail: format!("HTTP case `{case_name}` removed from `{k}`"),
+                                });
+                            }
+                            Some(new_status) => {
+                                let old_assert = old_hc.case_assertions.get(case_name);
+                                let new_assert = new_hc.case_assertions.get(case_name);
+                                if old_status != new_status || old_assert != new_assert {
+                                    specific = true;
+                                    let mut parts = Vec::new();
+                                    if old_status != new_status {
+                                        parts.push(format!("status {old_status} -> {new_status}"));
+                                    }
+                                    if let (Some(oa), Some(na)) = (old_assert, new_assert) {
+                                        if oa.expected_json_fields != na.expected_json_fields {
+                                            parts.push("fields".to_string());
+                                        }
+                                        if oa.expected_body_contains != na.expected_body_contains {
+                                            parts.push("body_contains".to_string());
+                                        }
+                                        if oa.request_body != na.request_body
+                                            || oa.request_content_type != na.request_content_type
+                                        {
+                                            parts.push("request".to_string());
+                                        }
+                                    } else if old_assert.is_some() != new_assert.is_some() {
+                                        parts.push("assertions".to_string());
+                                    }
+                                    let why = if parts.is_empty() {
+                                        "assertions changed".to_string()
+                                    } else {
+                                        parts.join(", ")
+                                    };
+                                    changes.push(SnapshotChange {
+                                        kind: "changed_http_case".into(),
+                                        target: format!("{k}::{case_name}"),
+                                        detail: format!("HTTP case `{case_name}` in `{k}` changed ({why})"),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    for case_name in new_hc.cases.keys() {
+                        if !old_hc.cases.contains_key(case_name) {
+                            specific = true;
+                            changes.push(SnapshotChange {
+                                kind: "added_http_case".into(),
+                                target: format!("{k}::{case_name}"),
+                                detail: format!("New HTTP case `{case_name}` added to `{k}`"),
+                            });
+                        }
+                    }
+                    if !specific {
+                        changes.push(SnapshotChange {
+                            kind: "changed_http_contract".into(),
+                            target: k.clone(),
+                            detail: format!("HTTP contract `{k}` changed"),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -416,11 +565,117 @@ impl ContractSnapshot {
             }
         }
 
+        for (k, old_st) in &self.stories {
+            match current.stories.get(k) {
+                None => changes.push(SnapshotChange {
+                    kind: "removed_story".into(),
+                    target: k.clone(),
+                    detail: format!("User story `{k}` was removed"),
+                }),
+                Some(new_st) if old_st != new_st => {
+                    let mut diffs = Vec::new();
+                    if old_st.target != new_st.target || old_st.target_kind != new_st.target_kind {
+                        diffs.push("target");
+                    }
+                    if old_st.role != new_st.role {
+                        diffs.push("role");
+                    }
+                    if old_st.steps_json != new_st.steps_json || old_st.step_count != new_st.step_count {
+                        diffs.push("steps");
+                    }
+                    if old_st.cleanup_json != new_st.cleanup_json
+                        || old_st.cleanup_count != new_st.cleanup_count
+                    {
+                        diffs.push("cleanup");
+                    }
+                    if old_st.env_overrides != new_st.env_overrides {
+                        diffs.push("env");
+                    }
+                    if old_st.props_json != new_st.props_json {
+                        diffs.push("props");
+                    }
+                    if old_st.title != new_st.title {
+                        diffs.push("title");
+                    }
+                    let summary = if diffs.is_empty() {
+                        "definition".to_string()
+                    } else {
+                        diffs.join(", ")
+                    };
+                    changes.push(SnapshotChange {
+                        kind: "changed_story".into(),
+                        target: k.clone(),
+                        detail: format!("User story `{k}` changed ({summary})"),
+                    });
+                }
+                _ => {}
+            }
+        }
+        for k in current.stories.keys() {
+            if !self.stories.contains_key(k) {
+                changes.push(SnapshotChange {
+                    kind: "added_story".into(),
+                    target: k.clone(),
+                    detail: format!("New user story `{k}` added"),
+                });
+            }
+        }
+
+        for (k, old_lc) in &self.logic_cases {
+            match current.logic_cases.get(k) {
+                None => changes.push(SnapshotChange {
+                    kind: "removed_logic_case".into(),
+                    target: k.clone(),
+                    detail: format!("Logic rule `@case {k}` was removed"),
+                }),
+                Some(new_lc) if old_lc != new_lc => changes.push(SnapshotChange {
+                    kind: "changed_logic_case".into(),
+                    target: k.clone(),
+                    detail: format!("Logic rule `@case {k}` changed ({old_lc} -> {new_lc})"),
+                }),
+                _ => {}
+            }
+        }
+        for k in current.logic_cases.keys() {
+            if !self.logic_cases.contains_key(k) {
+                changes.push(SnapshotChange {
+                    kind: "added_logic_case".into(),
+                    target: k.clone(),
+                    detail: format!("New logic rule `@case {k}` added"),
+                });
+            }
+        }
+
+        for (k, old_ty) in &self.types {
+            match current.types.get(k) {
+                None => changes.push(SnapshotChange {
+                    kind: "removed_type".into(),
+                    target: k.clone(),
+                    detail: format!("Type definition `{k}` was removed"),
+                }),
+                Some(new_ty) if old_ty != new_ty => changes.push(SnapshotChange {
+                    kind: "changed_type".into(),
+                    target: k.clone(),
+                    detail: format!("Type definition `{k}` changed"),
+                }),
+                _ => {}
+            }
+        }
+        for k in current.types.keys() {
+            if !self.types.contains_key(k) {
+                changes.push(SnapshotChange {
+                    kind: "added_type".into(),
+                    target: k.clone(),
+                    detail: format!("New type definition `{k}` added"),
+                });
+            }
+        }
+
         if changes.is_empty() {
             changes.push(SnapshotChange {
-                kind: "changed_types".into(),
-                target: "types".into(),
-                detail: "Type definitions have changed".into(),
+                kind: "changed_snapshot".into(),
+                target: "snapshot".into(),
+                detail: "Contract snapshot hash changed".into(),
             });
         }
 
@@ -500,5 +755,158 @@ mod tests {
         let diff = snap1.diff(&snap2);
         assert!(!diff.identical);
         assert!(diff.changes.iter().any(|c| c.kind == "removed_outcome" && c.target == "registerUser.email_taken"));
+    }
+
+    #[test]
+    fn snapshot_detects_story_cleanup_role_logic_and_http_field_weakening() {
+        let mut s1 = sample_spec(10, true);
+        s1.stories.push(UserStorySpec {
+            id: "story_create_task".into(),
+            title: "Create task".into(),
+            feature: "Tasks".into(),
+            description: None,
+            target_kind: "page".into(),
+            target: "/tasks".into(),
+            target_file: Some("src/main.rs".into()),
+            role: Some("admin".into()),
+            env_overrides: BTreeMap::new(),
+            props_json: None,
+            steps: vec![StoryStep::Submit],
+            cleanup: vec![CleanupStep::Api {
+                method: "DELETE".into(),
+                path: "/api/tasks/{{taskId}}".into(),
+                body_json: None,
+                expected_status: Some(204),
+            }],
+            location: SourceLocation {
+                file: "src/main.rs".into(),
+                line: 20,
+                col: 1,
+            },
+        });
+        s1.logic_cases.push(LogicCaseSpec {
+            function_name: "calcTax".into(),
+            module_path: "src/lib/tax.ts".into(),
+            case_name: "standard".into(),
+            args_json: "100".into(),
+            expected_json: Some("19".into()),
+            expected_throws: None,
+            location: SourceLocation {
+                file: "src/lib/tax.ts".into(),
+                line: 5,
+                col: 1,
+            },
+        });
+        s1.http_contracts.push(HttpContract {
+            name: "POST /api/tasks".into(),
+            method: "POST".into(),
+            path: "/api/tasks".into(),
+            doc: None,
+            within_ms: Some(2000),
+            cases: vec![HttpCaseSpec {
+                name: "ok".into(),
+                expected_status: 201,
+                request_body: Some(r#"{"title":"Ship"}"#.into()),
+                request_content_type: Some("application/json".into()),
+                expected_body_contains: vec!["Ship".into()],
+                expected_json_fields: vec!["id".into(), "title".into()],
+            }],
+            location: SourceLocation {
+                file: "src/main.rs".into(),
+                line: 50,
+                col: 1,
+            },
+        });
+
+        let snap1 = ContractSnapshot::from_spec(&s1);
+
+        // 1. Removing @cleanup must trigger SNAPSHOT_DRIFT with changed_story (cleanup)
+        let mut s_no_cleanup = s1.clone();
+        s_no_cleanup.stories[0].cleanup.clear();
+        let diff_cleanup = snap1.diff(&ContractSnapshot::from_spec(&s_no_cleanup));
+        assert!(!diff_cleanup.identical);
+        assert!(
+            diff_cleanup
+                .changes
+                .iter()
+                .any(|c| c.kind == "changed_story" && c.detail.contains("cleanup")),
+            "expected changed_story(cleanup), got {:?}",
+            diff_cleanup.changes
+        );
+
+        // 2. Changing @as role must trigger changed_story (role)
+        let mut s_role = s1.clone();
+        s_role.stories[0].role = Some("guest".into());
+        let diff_role = snap1.diff(&ContractSnapshot::from_spec(&s_role));
+        assert!(!diff_role.identical);
+        assert!(
+            diff_role
+                .changes
+                .iter()
+                .any(|c| c.kind == "changed_story" && c.detail.contains("role")),
+            "expected changed_story(role), got {:?}",
+            diff_role.changes
+        );
+
+        // 3. Softening @case expected value must report changed_logic_case (never changed_types)
+        let mut s_logic = s1.clone();
+        s_logic.logic_cases[0].expected_json = Some("0".into());
+        let diff_logic = snap1.diff(&ContractSnapshot::from_spec(&s_logic));
+        assert!(!diff_logic.identical);
+        assert!(
+            diff_logic
+                .changes
+                .iter()
+                .any(|c| c.kind == "changed_logic_case" && c.target == "calcTax::standard"),
+            "expected changed_logic_case, got {:?}",
+            diff_logic.changes
+        );
+        assert!(!diff_logic.changes.iter().any(|c| c.kind == "changed_types"));
+
+        // 4. Removing expected_json_fields from @http must report changed_http_case (fields)
+        let mut s_http = s1.clone();
+        s_http.http_contracts[0].cases[0].expected_json_fields.clear();
+        let diff_http = snap1.diff(&ContractSnapshot::from_spec(&s_http));
+        assert!(!diff_http.identical);
+        assert!(
+            diff_http
+                .changes
+                .iter()
+                .any(|c| c.kind == "changed_http_case" && c.detail.contains("fields")),
+            "expected changed_http_case(fields), got {:?}",
+            diff_http.changes
+        );
+
+        // 5. Legacy snapshot JSON without new optional fields still deserializes cleanly
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "hash": "legacy",
+            "types": {},
+            "states": {},
+            "functions": {},
+            "ui_actions": {},
+            "http_contracts": {
+                "POST /api/tasks": {
+                    "method": "POST",
+                    "path": "/api/tasks",
+                    "within_ms": 2000,
+                    "cases": { "ok": 201 }
+                }
+            },
+            "stories": {
+                "story_create_task": {
+                    "title": "Create task",
+                    "target_kind": "page",
+                    "target": "/tasks",
+                    "env_overrides": {},
+                    "step_count": 1,
+                    "steps_json": "[{\"kind\":\"submit\"}]"
+                }
+            }
+        }"#;
+        let legacy: ContractSnapshot =
+            serde_json::from_str(legacy_json).expect("legacy snapshot JSON must deserialize");
+        assert!(legacy.stories["story_create_task"].cleanup_json.is_empty());
+        assert!(legacy.http_contracts["POST /api/tasks"].case_assertions.is_empty());
     }
 }
