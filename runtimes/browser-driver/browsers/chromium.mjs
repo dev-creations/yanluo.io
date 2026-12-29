@@ -57,13 +57,25 @@ export const chromiumAdapter = {
   },
 
   async launch(pw, { headed = false } = {}) {
+    const launchArgs = [];
+    const inContainer = process.platform === "linux" && fs.existsSync("/.dockerenv");
+    if (inContainer || process.env.YANLUO_CHROMIUM_NO_SANDBOX === "1") {
+      launchArgs.push("--disable-dev-shm-usage");
+    }
+    if (
+      process.env.YANLUO_CHROMIUM_NO_SANDBOX === "1" ||
+      (inContainer && typeof process.getuid === "function" && process.getuid() === 0)
+    ) {
+      launchArgs.push("--no-sandbox");
+    }
+    const baseOpts = launchArgs.length > 0 ? { headless: !headed, args: launchArgs } : { headless: !headed };
     try {
-      const browser = await pw.chromium.launch({ headless: !headed });
+      const browser = await pw.chromium.launch(baseOpts);
       return { browser, id: this.id, shortName: this.name, label: `Chromium ${browser.version()}`, supportsScreencast: true };
     } catch (primaryErr) {
       const exe = findChromiumExe(pw);
       if (exe) {
-        const browser = await pw.chromium.launch({ headless: !headed, executablePath: exe });
+        const browser = await pw.chromium.launch({ ...baseOpts, executablePath: exe });
         return {
           browser,
           id: this.id,
@@ -74,7 +86,7 @@ export const chromiumAdapter = {
       }
       for (const channel of ["chrome", "msedge"]) {
         try {
-          const browser = await pw.chromium.launch({ headless: !headed, channel });
+          const browser = await pw.chromium.launch({ ...baseOpts, channel });
           return { browser, id: this.id, shortName: this.name, label: `${channel} ${browser.version()}`, supportsScreencast: true };
         } catch {}
       }

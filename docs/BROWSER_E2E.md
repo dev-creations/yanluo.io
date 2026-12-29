@@ -128,3 +128,25 @@ After every CLI, Workbench, or Watch run, Yanluo also writes compact AI-friendly
 - `.yanluo/logs/failures.md` — Only failed checks, blame layer, route/file, screenshot path, and exact 1-line repro command.
 - `.yanluo/logs/last-run.json` — Structured JSON summary.
 - `.yanluo/logs/events.jsonl` — Append-only run history (last 200 runs).
+
+---
+
+## 7. Running in Linux CI Containers (Docker)
+
+Build and run the included [`Dockerfile`](../Dockerfile) on any Linux CI runner (GitHub Actions, GitLab CI, Forgejo/Gitea, Woodpecker, or self-hosted Docker hosts):
+
+```bash
+docker build -t yanluo:ci .
+
+# Multi-browser variant (Chromium + Firefox + WebKit)
+docker build --build-arg PLAYWRIGHT_BROWSERS="chromium firefox webkit" -t yanluo:ci-all .
+
+# Run browser E2E against a local CI service (use --network host on Linux or Docker network name)
+docker run --rm --network host --ipc=host \
+  -v "$PWD:/workspace" \
+  --env-file .env \
+  yanluo:ci verify . --driver browser --base-url http://127.0.0.1:4000 \
+  --ci --junit yanluo-junit.xml
+```
+
+If your CI runner uses a custom non-root UID (`--user "$(id -u):$(id -g)"`) without unprivileged user namespaces, pass `-e YANLUO_CHROMIUM_NO_SANDBOX=1` (Chromium already enables `--disable-dev-shm-usage` automatically inside Linux containers).

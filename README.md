@@ -208,7 +208,32 @@ yanluo map ./my-app --format json --out .yanluo/map.json --with-status
 yanluo trace ./my-app --input traces.jsonl --export-repro repro.json
 ```
 
-### 5. Try the Included Examples & Playground
+### 5. Running Yanluo in Docker / Linux CI Containers
+
+A self-contained, multi-stage Linux CI [`Dockerfile`](Dockerfile) is included at the repository root. It bundles the compiled `yanluo` CLI binary, `runtimes/` (Code-UI, HTTP/API, Playwright Browser Driver), Node.js, `curl`, `git`, `tini`, and Playwright Chromium (pre-configured with `YANLUO_RUNTIME_DIR` and `PLAYWRIGHT_BROWSERS_PATH`):
+
+```bash
+# Build the default Chromium CI image
+docker build -t yanluo:ci .
+
+# Optional: include Firefox and WebKit alongside Chromium
+docker build --build-arg PLAYWRIGHT_BROWSERS="chromium firefox webkit" -t yanluo:ci-all .
+
+# Static check, snapshot gate & machine codebase map (no server needed)
+docker run --rm -v "$PWD:/workspace" yanluo:ci check . --snapshot
+docker run --rm -v "$PWD:/workspace" yanluo:ci map . --json
+
+# Live HTTP + Playwright Browser E2E against a service running on the CI host (Linux)
+docker run --rm --network host --ipc=host \
+  -v "$PWD:/workspace" \
+  --env-file .env \
+  yanluo:ci verify . --driver all --base-url http://127.0.0.1:4000 \
+  --ci --junit yanluo-junit.xml --summary yanluo-summary.md
+```
+
+> Use `--ipc=host` (or `--shm-size=1g`) when running Chromium in Docker CI to avoid shared-memory pressure on heavy pages. When running as a non-root UID (`--user "$(id -u):$(id -g)"`) on restricted CI hosts without user namespaces, pass `-e YANLUO_CHROMIUM_NO_SANDBOX=1`.
+
+### 6. Try the Included Examples & Playground
 
 Explore lightweight, dependency-free examples for all 6 backend ecosystems in [`examples/`](examples/README.md) (`nodejs`, `php`, `elixir`, `python`, `rust`, `go`) or the full Next.js App Router playground in `playground/nextjs-register`:
 
@@ -227,7 +252,7 @@ cargo run -p yanluo-cli -- verify ./playground/nextjs-register
 cargo run -p yanluo-cli -- workbench ./playground/nextjs-register --port 4173
 ```
 
-### 6. Project Configuration (`yanluo.config.json`)
+### 7. Project Configuration (`yanluo.config.json`)
 
 Create an `yanluo.config.json` in your project root (or configure it directly from the Workbench Settings UI) to override auto-detected runtimes, select browsers, configure auth plugins, or customize storage/AI log directories:
 
