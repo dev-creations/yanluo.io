@@ -1,17 +1,39 @@
 import fs from "node:fs";
 import path from "node:path";
 import { cookieLoginPlugin } from "./cookie-login.mjs";
+import { formCsrfLoginPlugin } from "./form-csrf-login.mjs";
 import { bearerTokenPlugin } from "./bearer-token.mjs";
 import { customCookiePlugin } from "./custom-cookie.mjs";
 
 const REGISTRY = new Map([
   [cookieLoginPlugin.id, cookieLoginPlugin],
+  [formCsrfLoginPlugin.id, formCsrfLoginPlugin],
   [bearerTokenPlugin.id, bearerTokenPlugin],
   [customCookiePlugin.id, customCookiePlugin],
 ]);
 
 export function getAuthPlugin(pluginId) {
   return REGISTRY.get(String(pluginId || "cookie-login").trim()) || null;
+}
+
+/**
+ * Resolves the effective auth plugin & config for a specific account, honoring optional
+ * per-account `auth_plugin` and `header_name` overrides on `yanluo.config.json -> accounts[]`.
+ */
+export function resolveAccountAuth(account, baseAuthConfig = {}, explicitPluginId = null) {
+  const pluginId = String(
+    explicitPluginId || account?.auth_plugin || baseAuthConfig?.plugin || "cookie-login"
+  ).trim();
+  const effectiveConfig = {
+    ...(baseAuthConfig || {}),
+    plugin: pluginId,
+    ...(account?.header_name ? { header_name: account.header_name } : {}),
+  };
+  return {
+    pluginId,
+    plugin: getAuthPlugin(pluginId),
+    authConfig: effectiveConfig,
+  };
 }
 
 export function listAuthPlugins() {

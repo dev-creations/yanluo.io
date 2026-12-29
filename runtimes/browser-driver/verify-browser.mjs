@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { getAuthPlugin, resolveAccountEnvCredentials } from "../code-ui-driver/plugins/auth/registry.mjs";
+import { resolveAccountAuth, resolveAccountEnvCredentials } from "../code-ui-driver/plugins/auth/registry.mjs";
 import { launchBrowserById, listBrowserAdapters, normalizeBrowserId } from "./browsers/registry.mjs";
 import {
   findUnresolvedTemplates,
@@ -2157,7 +2157,6 @@ async function resolveSuiteAuthHeaders(projectRoot, manifest, baseUrl, preSuppli
     session_path: "/api/auth/get-session",
   };
   const accounts = (cfg.accounts || []).filter((a) => a.enabled !== false && a.auth !== "none" && !isGuestRoleName(a.role));
-  const authPlugin = getAuthPlugin(authConfig.plugin);
   const byAccount = new Map();
   const failuresByAccount = new Map();
 
@@ -2178,14 +2177,15 @@ async function resolveSuiteAuthHeaders(projectRoot, manifest, baseUrl, preSuppli
       });
       continue;
     }
+    const { pluginId, plugin: authPlugin, authConfig: accAuthConfig } = resolveAccountAuth(acc, authConfig);
     if (!authPlugin) {
       failuresByAccount.set(acc.id, {
         account: acc,
-        reason: `auth plugin "${authConfig.plugin}" not found`,
+        reason: `auth plugin "${pluginId}" not found`,
       });
       continue;
     }
-    const loginRes = await authPlugin.login({ baseUrl, authConfig, credentials: envRes.credentials });
+    const loginRes = await authPlugin.login({ baseUrl, authConfig: accAuthConfig, credentials: envRes.credentials });
     if (loginRes.ok) {
       const headers = loginRes.headers || (loginRes.cookie ? { cookie: loginRes.cookie } : {});
       byAccount.set(acc.id, { account: acc, headers, storageState: loginRes.storageState || null });

@@ -5,8 +5,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 import {
-  getAuthPlugin,
   listAuthPlugins,
+  resolveAccountAuth,
   resolveAccountEnvCredentials,
 } from "./plugins/auth/registry.mjs";
 
@@ -1173,6 +1173,7 @@ async function main() {
         label: acc.label,
         role: acc.role,
         auth: acc.auth,
+        auth_plugin: acc.auth_plugin || null,
         enabled: acc.enabled !== false,
         email_env: acc.email_env || null,
         password_env: acc.password_env || null,
@@ -1189,19 +1190,18 @@ async function main() {
     return;
   }
 
-  // Real login via configured Auth Plugin (cookie-login, bearer-token, custom-cookie)
+  // Real login via configured Auth Plugin (cookie-login, form-csrf-login, bearer-token, custom-cookie)
   if (args.liveLoginJson) {
     const spec = JSON.parse(args.liveLoginJson);
     const accountId = String(spec.account_id || spec.role || "user");
     const accCfg = accounts.find((a) => a.id === accountId) || accounts.find((a) => a.role === accountId) || null;
-    const pluginId = String(spec.plugin || authConfig.plugin || "cookie-login");
-    const plugin = getAuthPlugin(pluginId);
+    const { pluginId, plugin, authConfig: accAuthConfig } = resolveAccountAuth(accCfg, authConfig, spec.plugin || null);
     if (!plugin) {
       console.log(JSON.stringify({ ok: false, error: `Auth plugin "${pluginId}" not found.` }));
       return;
     }
 
-    const baseUrl = String(spec.base_url || authConfig.base_url || httpEngine.base_url || "http://localhost:3000").replace(/\/+$/, "");
+    const baseUrl = String(spec.base_url || accAuthConfig.base_url || httpEngine.base_url || "http://localhost:3000").replace(/\/+$/, "");
     let credentials = {
       email: String(spec.email || "").trim(),
       password: String(spec.password || ""),
@@ -1222,7 +1222,7 @@ async function main() {
       credentials = resolved.credentials;
     }
 
-    const loginRes = await plugin.login({ baseUrl, authConfig, credentials });
+    const loginRes = await plugin.login({ baseUrl, authConfig: accAuthConfig, credentials });
     console.log(JSON.stringify({ ...loginRes, account_id: accountId, role: accCfg?.role || accountId }));
     return;
   }
@@ -1264,7 +1264,10 @@ async function main() {
         contentType,
         body: reqInit.body,
         accountId,
-        authPluginId: authConfig.plugin,
+        authPluginId: resolveAccountAuth(
+          accounts.find((a) => a.id === accountId),
+          authConfig
+        ).pluginId,
       });
       const started = Date.now();
       try {
@@ -1346,7 +1349,7 @@ async function main() {
         contentType: spec.content_type || "application/json",
         body: typeof reqInit.body === "string" ? reqInit.body : null,
         accountId,
-        authPluginId: authConfig.plugin,
+        authPluginId: resolveAccountAuth(accCfg, authConfig).pluginId,
       });
       console.log(JSON.stringify({ ok: true, mode: "in_process", method, url: fullUrl, account_id: accountId, session: accountId, curl_cmd: curlCmd, ...resp }));
     } catch (err) {
@@ -1397,11 +1400,10 @@ async function main() {
   const enabledAccounts = accounts.filter((a) => a.enabled !== false);
   const authAccounts = enabledAccounts.filter((a) => a.auth !== "none" && a.role !== "guest");
 
-  // Pre-authenticate enabled accounts for live_http mode using the active Auth Plugin
+  // Pre-authenticate enabled accounts for live_http mode using each account's effective Auth Plugin
   const preSuppliedSessions = args.liveSessionsJson ? JSON.parse(args.liveSessionsJson) : {};
   const liveAuthByAccount = new Map();
   if (transportMode === "live_http") {
-    const authPlugin = getAuthPlugin(authConfig.plugin);
     for (const acc of authAccounts) {
       if (preSuppliedSessions[acc.id]?.headers) {
         liveAuthByAccount.set(acc.id, { ok: true, headers: preSuppliedSessions[acc.id].headers, source: "workbench_session" });
@@ -1416,13 +1418,14 @@ async function main() {
         });
         continue;
       }
+      const { pluginId, plugin: authPlugin, authConfig: accAuthConfig } = resolveAccountAuth(acc, authConfig);
       if (!authPlugin) {
-        liveAuthByAccount.set(acc.id, { ok: false, error: `Auth plugin "${authConfig.plugin}" not found` });
+        liveAuthByAccount.set(acc.id, { ok: false, error: `Auth plugin "${pluginId}" not found` });
         continue;
       }
       const loginRes = await authPlugin.login({
         baseUrl: liveBaseUrl,
-        authConfig,
+        authConfig: accAuthConfig,
         credentials: envRes.credentials,
       });
       if (loginRes.ok) {
@@ -1458,7 +1461,10 @@ async function main() {
       contentType: reqInit?.headers?.["content-type"] || "application/json",
       body: requestBodyLabel || (typeof reqInit?.body === "string" ? reqInit.body : null),
       accountId,
-      authPluginId: authConfig.plugin,
+      authPluginId: resolveAccountAuth(
+        accounts.find((a) => a.id === accountId),
+        authConfig
+      ).pluginId,
     });
 
     if (transportMode === "live_http") {

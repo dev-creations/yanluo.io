@@ -138,6 +138,8 @@ defmodule DemoWeb.TaskController do
 end
 ```
 
+> **Authenticated Phoenix (`phx.gen.auth`) + LiveView testing:** Use the generic `"form-csrf-login"` auth plugin (`email_field: "user[email]"`, `password_field: "user[password]"`, `csrf_field: "_csrf_token"`, `form_path`/`sign_in_path: "/users/log_in"`, `session_path: "/users/settings"`) — and optionally mix it with a per-account `"auth_plugin": "bearer-token"` account for JSON APIs. See the full [Phoenix CSRF Setup Guide in `API_TESTS.md`](API_TESTS.md#setup-guide-elixir--phoenix-phxgenauth-with-csrf--api-bearer-token).
+
 ### Python (FastAPI / Django / Flask)
 
 ```python

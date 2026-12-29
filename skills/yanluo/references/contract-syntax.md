@@ -151,7 +151,7 @@ Supported `@ui.action` branch effects:
   "accounts": [
     { "id": "guest", "label": "Guest (Anonymous)", "role": "guest", "auth": "none" },
     { "id": "admin", "label": "Admin", "role": "admin", "auth": "env", "email_env": "YANLUO_ADMIN_EMAIL", "password_env": "YANLUO_ADMIN_PASSWORD" },
-    { "id": "api_user", "label": "API Key User", "role": "user", "auth": "token_env", "token_env": "API_KEY", "include_routes": ["/api/v1/*"], "exclude_routes": ["/api/v1/openapi.json"] }
+    { "id": "api_user", "label": "API Key User", "role": "user", "auth": "token_env", "auth_plugin": "bearer-token", "token_env": "API_KEY", "include_routes": ["/api/v1/*"], "exclude_routes": ["/api/v1/openapi.json"] }
   ],
   "domains": [
     { "name": "Billing", "routes": ["/pricing", "/api/billing/*"], "paths": ["src/billing/**"], "critical": true }
@@ -159,6 +159,7 @@ Supported `@ui.action` branch effects:
 }
 ```
 
+- Supported `plugins.auth.plugin` values: `"cookie-login"` (JSON POST), `"form-csrf-login"` (HTML form GET → CSRF token extraction → `application/x-www-form-urlencoded` POST, configurable via `form_path`, `email_field`, `password_field`, `csrf_field`, `csrf_meta_name`, `csrf_cookie_name`, `csrf_header_name`, `csrf_required`, `extra_fields`), `"bearer-token"`, `"custom-cookie"`, or `"none"`. Individual accounts can override `auth_plugin` and `header_name` to mix session-cookie and bearer-token auth in one project.
 - `domains` optionally groups routes and source file paths into project-specific domains (with optional `"critical": true`) used by coverage, analyzer feature inference, and `yanluo map`. Without `domains`, Yanluo derives domains generically from `@feature` and route/path segments.
 
 - `exclude_routes` (alias `ignore_routes`) on `browser-e2e` / `http-api` skips matching routes during automatic sweeps (supports `:param`, `[param]`, `{param}`, `*`, and `**`).

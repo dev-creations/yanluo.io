@@ -318,7 +318,7 @@ export function renderSettingsView(root, ctx) {
             <div class="field">
               <label for="cfg-auth-plugin">Auth Plugin</label>
               <select id="cfg-auth-plugin" class="select-compact">
-                ${["none", "cookie-login", "bearer-token", "custom-cookie"]
+                ${["none", "cookie-login", "form-csrf-login", "bearer-token", "custom-cookie"]
                   .map(
                     (p) =>
                       `<option value="${esc(p)}" ${(authCfg.plugin || "none") === p ? "selected" : ""}>${esc(p)}</option>`
@@ -388,11 +388,14 @@ export function renderSettingsView(root, ctx) {
                          ${isTesting ? `<span class="spinner" aria-hidden="true"></span> Testing…` : "Test Sign-In"}
                        </button>`;
 
+                  const credSummary = isAnon
+                    ? "Anonymous"
+                    : `${a.email_env || a.token_env || a.auth}${a.auth_plugin ? ` (${a.auth_plugin})` : ""}`;
                   return `<tr>
                     <td class="mono-sm">${esc(a.id)}</td>
                     <td>${esc(a.label || a.id)}</td>
                     <td>${esc(a.role || "user")}</td>
-                    <td class="mono-sm muted">${esc(isAnon ? "Anonymous" : a.email_env || a.token_env || a.auth)}</td>
+                    <td class="mono-sm muted">${esc(credSummary)}</td>
                     <td>${statusHtml}</td>
                     <td>${actionHtml}</td>
                   </tr>`;

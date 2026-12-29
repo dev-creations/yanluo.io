@@ -326,7 +326,7 @@ pub struct EnginePluginConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuthPluginConfig {
-    /// `"cookie-login"` | `"bearer-token"` | `"custom-cookie"` | `"none"`
+    /// `"cookie-login"` | `"form-csrf-login"` | `"bearer-token"` | `"custom-cookie"` | `"none"`
     #[serde(default = "default_auth_plugin")]
     pub plugin: String,
     #[serde(default = "default_true")]
@@ -341,6 +341,33 @@ pub struct AuthPluginConfig {
     pub sign_out_path: String,
     #[serde(default)]
     pub header_name: Option<String>,
+    /// Optional GET path to load the HTML login form & CSRF token for `form-csrf-login` (defaults to `sign_in_path`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_path: Option<String>,
+    /// Form field name for email/username in `form-csrf-login` (default: `"email"`, e.g. `"user[email]"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_field: Option<String>,
+    /// Form field name for password in `form-csrf-login` (default: `"password"`, e.g. `"user[password]"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_field: Option<String>,
+    /// Form field name for the CSRF token in `form-csrf-login` (auto-detected from HTML if omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csrf_field: Option<String>,
+    /// Optional `<meta name="...">` tag name for CSRF token extraction (e.g. `"csrf-token"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csrf_meta_name: Option<String>,
+    /// Optional request header name to transmit the CSRF token on POST (e.g. `"x-csrf-token"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csrf_header_name: Option<String>,
+    /// Optional cookie name to read the CSRF token from (double-submit cookie pattern, e.g. `"csrftoken"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csrf_cookie_name: Option<String>,
+    /// Whether `form-csrf-login` requires a CSRF token before submitting (defaults to `true` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csrf_required: Option<bool>,
+    /// Optional extra static form fields merged into the `form-csrf-login` POST payload.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_fields: BTreeMap<String, String>,
 }
 
 impl Default for AuthPluginConfig {
@@ -353,6 +380,15 @@ impl Default for AuthPluginConfig {
             session_path: default_session_path(),
             sign_out_path: default_sign_out_path(),
             header_name: None,
+            form_path: None,
+            email_field: None,
+            password_field: None,
+            csrf_field: None,
+            csrf_meta_name: None,
+            csrf_header_name: None,
+            csrf_cookie_name: None,
+            csrf_required: None,
+            extra_fields: BTreeMap::new(),
         }
     }
 }
@@ -366,6 +402,13 @@ pub struct AccountConfig {
     /// `"none"` | `"env"` (email + password from `.env`) | `"token_env"` (token/cookie from `.env`)
     #[serde(default = "default_account_auth")]
     pub auth: String,
+    /// Optional per-account auth plugin override (`"cookie-login"` | `"form-csrf-login"` | `"bearer-token"` | `"custom-cookie"`).
+    /// Falls back to `plugins.auth.plugin` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_plugin: Option<String>,
+    /// Optional per-account header name override (e.g. `"authorization"` or `"x-api-key"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_name: Option<String>,
     #[serde(default)]
     pub email_env: Option<String>,
     #[serde(default)]
@@ -562,6 +605,8 @@ pub fn default_accounts() -> Vec<AccountConfig> {
             label: "Guest (Anonymous)".to_string(),
             role: "guest".to_string(),
             auth: "none".to_string(),
+            auth_plugin: None,
+            header_name: None,
             email_env: None,
             password_env: None,
             token_env: None,
@@ -574,6 +619,8 @@ pub fn default_accounts() -> Vec<AccountConfig> {
             label: "Standard User".to_string(),
             role: "user".to_string(),
             auth: "env".to_string(),
+            auth_plugin: None,
+            header_name: None,
             email_env: Some("YANLUO_USER_EMAIL".to_string()),
             password_env: Some("YANLUO_USER_PASSWORD".to_string()),
             token_env: None,
@@ -586,6 +633,8 @@ pub fn default_accounts() -> Vec<AccountConfig> {
             label: "Admin".to_string(),
             role: "admin".to_string(),
             auth: "env".to_string(),
+            auth_plugin: None,
+            header_name: None,
             email_env: Some("YANLUO_ADMIN_EMAIL".to_string()),
             password_env: Some("YANLUO_ADMIN_PASSWORD".to_string()),
             token_env: None,
@@ -661,6 +710,8 @@ mod tests {
             label: "API Key User".into(),
             role: "user".into(),
             auth: "token_env".into(),
+            auth_plugin: Some("bearer-token".into()),
+            header_name: None,
             email_env: None,
             password_env: None,
             token_env: Some("FASTRY_API_KEY".into()),
@@ -745,5 +796,70 @@ mod tests {
         let roundtrip: YanluoProjectConfig =
             serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
         assert_eq!(roundtrip.domains, parsed.domains);
+    }
+
+    #[test]
+    fn form_csrf_auth_and_per_account_override_roundtrip() {
+        let default_cfg = YanluoProjectConfig::default();
+        let default_json = serde_json::to_string(&default_cfg).unwrap();
+        assert!(!default_json.contains("\"form_path\""));
+        assert!(!default_json.contains("\"csrf_field\""));
+        assert!(!default_json.contains("\"auth_plugin\""));
+
+        let raw = r#"{
+            "schema_version": 2,
+            "plugins": {
+                "auth": {
+                    "plugin": "form-csrf-login",
+                    "base_url": "http://localhost:4000",
+                    "form_path": "/users/log_in",
+                    "sign_in_path": "/users/log_in",
+                    "session_path": "/users/settings",
+                    "email_field": "user[email]",
+                    "password_field": "user[password]",
+                    "csrf_field": "_csrf_token",
+                    "csrf_meta_name": "csrf-token",
+                    "extra_fields": { "user[remember_me]": "true" }
+                }
+            },
+            "accounts": [
+                {
+                    "id": "web_user",
+                    "label": "Web User",
+                    "role": "user",
+                    "auth": "env",
+                    "email_env": "TEST_EMAIL",
+                    "password_env": "TEST_PASSWORD"
+                },
+                {
+                    "id": "api_client",
+                    "label": "API Client",
+                    "role": "user",
+                    "auth": "token_env",
+                    "auth_plugin": "bearer-token",
+                    "header_name": "x-api-key",
+                    "token_env": "API_TOKEN",
+                    "include_routes": ["/api/v1/*"]
+                }
+            ]
+        }"#;
+        let parsed: YanluoProjectConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.plugins.auth.plugin, "form-csrf-login");
+        assert_eq!(parsed.plugins.auth.form_path.as_deref(), Some("/users/log_in"));
+        assert_eq!(parsed.plugins.auth.email_field.as_deref(), Some("user[email]"));
+        assert_eq!(parsed.plugins.auth.password_field.as_deref(), Some("user[password]"));
+        assert_eq!(parsed.plugins.auth.csrf_field.as_deref(), Some("_csrf_token"));
+        assert_eq!(parsed.plugins.auth.csrf_meta_name.as_deref(), Some("csrf-token"));
+        assert_eq!(
+            parsed.plugins.auth.extra_fields.get("user[remember_me]").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(parsed.accounts[0].auth_plugin, None);
+        assert_eq!(parsed.accounts[1].auth_plugin.as_deref(), Some("bearer-token"));
+        assert_eq!(parsed.accounts[1].header_name.as_deref(), Some("x-api-key"));
+
+        let roundtrip: YanluoProjectConfig =
+            serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(roundtrip, parsed);
     }
 }

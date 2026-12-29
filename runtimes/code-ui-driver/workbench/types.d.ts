@@ -65,6 +65,15 @@ export interface AuthPluginConfig {
   session_path: string;
   sign_out_path: string;
   header_name?: string | null;
+  form_path?: string | null;
+  email_field?: string | null;
+  password_field?: string | null;
+  csrf_field?: string | null;
+  csrf_meta_name?: string | null;
+  csrf_header_name?: string | null;
+  csrf_cookie_name?: string | null;
+  csrf_required?: boolean | null;
+  extra_fields?: Record<string, string>;
 }
 
 export interface AccountConfig {
@@ -72,12 +81,21 @@ export interface AccountConfig {
   label: string;
   role: string;
   auth: string;
+  auth_plugin?: string | null;
+  header_name?: string | null;
   email_env?: string | null;
   password_env?: string | null;
   token_env?: string | null;
   enabled: boolean;
   include_routes?: string[];
   exclude_routes?: string[];
+}
+
+export interface DomainRuleConfig {
+  name: string;
+  routes?: string[];
+  paths?: string[];
+  critical?: boolean;
 }
 
 export interface HooksConfig {
@@ -92,6 +110,7 @@ export interface YanluoProjectConfig {
   schema_version: number;
   storage: StorageConfig;
   hooks?: HooksConfig | null;
+  domains?: DomainRuleConfig[];
   plugins: {
     runtime: {
       adapter: string;

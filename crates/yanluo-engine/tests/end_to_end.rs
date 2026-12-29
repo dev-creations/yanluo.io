@@ -1105,3 +1105,238 @@ fn generates_deterministic_machine_and_agent_codebase_map() {
     assert!(md_rs.contains("**Tasks**"));
     assert!(md_rs.contains("yanluo verify . --driver browser --only-story"));
 }
+
+#[test]
+fn verifies_browser_story_with_form_csrf_login_and_per_account_bearer_override() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    struct StopGuard {
+        stop: Arc<AtomicBool>,
+        port: u16,
+    }
+    impl Drop for StopGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect(("127.0.0.1", self.port));
+        }
+    }
+    let _guard = StopGuard {
+        stop: Arc::clone(&stop),
+        port,
+    };
+
+    let stop_bg = Arc::clone(&stop);
+    thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            if stop_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::spawn(move || {
+                let req = read_http_request(&mut stream);
+                if req.is_empty() {
+                    return;
+                }
+                let first_line = req.lines().next().unwrap_or("");
+                let (headers_part, body_part) =
+                    req.split_once("\r\n\r\n").unwrap_or((req.as_str(), ""));
+                let lower_hdrs = headers_part.to_ascii_lowercase();
+                let has_pre_cookie = lower_hdrs.contains("_app_key=pre_csrf_cookie");
+                let has_authed_cookie = lower_hdrs.contains("_app_key=authed_session_cookie");
+                let has_bearer = lower_hdrs.contains("authorization: bearer secret_api_tok_42");
+
+                let resp = if first_line.starts_with("GET /users/log_in") {
+                    let body = r#"<!doctype html><html><head><meta name="csrf-token" content="csrf_tok_e2e_1"></head><body><form method="post" action="/users/log_in"><input type="hidden" name="_csrf_token" value="csrf_tok_e2e_1"><input name="user[email]"><input name="user[password]"></form></body></html>"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: _app_key=pre_csrf_cookie; Path=/; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if first_line.starts_with("POST /users/log_in") {
+                    let ok = has_pre_cookie
+                        && body_part.contains("_csrf_token=csrf_tok_e2e_1")
+                        && body_part.contains("user%5Bemail%5D=ada%40example.com")
+                        && body_part.contains("user%5Bpassword%5D=pw_secret_123");
+                    if ok {
+                        "HTTP/1.1 302 Found\r\nLocation: /dashboard\r\nSet-Cookie: _app_key=authed_session_cookie; Path=/; HttpOnly\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    } else {
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\ninvalid-cs".to_string()
+                    }
+                } else if first_line.starts_with("GET /users/settings") {
+                    if has_authed_cookie {
+                        let body = r#"<!doctype html><html><body><h1>Settings</h1></body></html>"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 302 Found\r\nLocation: /users/log_in\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                } else if first_line.starts_with("GET /dashboard") {
+                    if has_authed_cookie {
+                        let body = r#"<!doctype html><html><body><h1 data-testid="dash-heading">Welcome Ada</h1></body></html>"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 302 Found\r\nLocation: /users/log_in\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                } else if first_line.starts_with("GET /api/v1/profile") {
+                    if has_bearer {
+                        let body = r#"{"email":"ada@example.com","role":"api"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        let body = r#"{"error":"unauthorized"}"#;
+                        format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                } else {
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            });
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("yanluo_form_csrf_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{"name":"csrf-demo","dependencies":{"express":"^5.0.0"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join(".env"),
+        "DEMO_USER_EMAIL=ada@example.com\nDEMO_USER_PASSWORD=pw_secret_123\nDEMO_API_TOKEN=secret_api_tok_42\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/server.mjs"),
+        r#"
+import express from "express";
+const app = express();
+
+app.get("/dashboard", (_req, res) => {
+  res.send("dashboard");
+  // @story Authenticated user opens dashboard via form-csrf-login
+  // @feature Dashboard
+  // @as user
+  // @step expect visible "dash-heading"
+  // @step expect text "Welcome Ada"
+});
+
+app.get("/api/v1/profile", (req, res) => {
+  if (!req.headers.authorization) return res.status(401).json({ error: "unauthorized" });
+  res.json({ email: "ada@example.com" });
+});
+"#,
+    )
+    .unwrap();
+
+    let base_url = format!("http://127.0.0.1:{port}");
+    let mut cfg = yanluo_ir::YanluoProjectConfig::default();
+    cfg.plugins.auth.plugin = "form-csrf-login".into();
+    cfg.plugins.auth.base_url = base_url.clone();
+    cfg.plugins.auth.form_path = Some("/users/log_in".into());
+    cfg.plugins.auth.sign_in_path = "/users/log_in".into();
+    cfg.plugins.auth.session_path = "/users/settings".into();
+    cfg.plugins.auth.email_field = Some("user[email]".into());
+    cfg.plugins.auth.password_field = Some("user[password]".into());
+    cfg.plugins.auth.csrf_field = Some("_csrf_token".into());
+    for eng in &mut cfg.plugins.engines {
+        if eng.kind == "browser" || eng.kind == "http-api" {
+            eng.base_url = Some(base_url.clone());
+        }
+        if eng.kind == "http-api" {
+            eng.mode = Some("live_http".into());
+        }
+    }
+    cfg.accounts = vec![
+        yanluo_ir::AccountConfig {
+            id: "guest".into(),
+            label: "Guest".into(),
+            role: "guest".into(),
+            auth: "none".into(),
+            auth_plugin: None,
+            header_name: None,
+            email_env: None,
+            password_env: None,
+            token_env: None,
+            enabled: true,
+            include_routes: vec![],
+            exclude_routes: vec![],
+        },
+        yanluo_ir::AccountConfig {
+            id: "user".into(),
+            label: "Web User".into(),
+            role: "user".into(),
+            auth: "env".into(),
+            auth_plugin: None,
+            header_name: None,
+            email_env: Some("DEMO_USER_EMAIL".into()),
+            password_env: Some("DEMO_USER_PASSWORD".into()),
+            token_env: None,
+            enabled: true,
+            include_routes: vec!["/dashboard".into()],
+            exclude_routes: vec!["/api/v1/*".into()],
+        },
+        yanluo_ir::AccountConfig {
+            id: "api_user".into(),
+            label: "API Bearer User".into(),
+            role: "user".into(),
+            auth: "token_env".into(),
+            auth_plugin: Some("bearer-token".into()),
+            header_name: None,
+            email_env: None,
+            password_env: None,
+            token_env: Some("DEMO_API_TOKEN".into()),
+            enabled: true,
+            include_routes: vec!["/api/v1/*".into()],
+            exclude_routes: vec![],
+        },
+    ];
+    config_store::save_config(&dir, &cfg).unwrap();
+
+    // 1. Real Playwright Chromium story authenticates via form-csrf-login!
+    let browser_res = verify_project_with_options(
+        &dir,
+        &runtime_dir(),
+        &RunOptions {
+            driver: DriverSelection::Browser,
+            only_browser_story_ids: vec![
+                "story_authenticated_user_opens_dashboard_via_form_csrf_login".into(),
+            ],
+            ..Default::default()
+        },
+    )
+    .expect("browser verify with form-csrf-login should run");
+    assert!(
+        browser_res.overall_passed,
+        "form-csrf-login browser story failed: {:?}",
+        browser_res.browser_report
+    );
+
+    // 2. Live API verification authenticates api_user via per-account bearer-token override!
+    let api_res = verify_project_with_options(
+        &dir,
+        &runtime_dir(),
+        &RunOptions {
+            driver: DriverSelection::Http,
+            ..Default::default()
+        },
+    )
+    .expect("live API verify with per-account bearer-token should run");
+    assert!(
+        api_res.overall_passed,
+        "per-account bearer-token API verification failed: {:?}",
+        api_res.api_report
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
