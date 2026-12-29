@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use yanluo_engine::{
     analyze_and_check, analyze_and_check_with_options, ci_report, coverage, docgen, driver_runner,
-    history::HistoryStore, snapshot_store, verify_project_with_options, verify_runtime_trace_file,
-    workbench, DriverSelection, FullCheckResult, RunOptions,
+    history::HistoryStore, mapgen, snapshot_store, verify_project_with_options,
+    verify_runtime_trace_file, workbench, DriverSelection, FullCheckResult, RunOptions,
 };
 use yanluo_ir::Severity;
 
@@ -15,7 +15,7 @@ use yanluo_ir::Severity;
 #[command(
     name = "yanluo",
     version,
-    about = "Yanluo — JSDoc Contracts, Model Checker & Deterministic Next.js Code-UI Driver"
+    about = "Yanluo — Multi-Layer Verification Engine, Formal Model Checker & Machine/Living Docs"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -145,6 +145,32 @@ enum Commands {
         /// Optional output file path (otherwise printed to stdout)
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Generates compact, deterministic machine/agent codebase documentation (Markdown or JSON) from SpecIR
+    Map {
+        /// Path to the target project
+        project: PathBuf,
+        /// Optional external contract overlay file(s)
+        #[arg(long = "overlay")]
+        overlays: Vec<PathBuf>,
+        /// Output format: md | json
+        #[arg(long, default_value = "md")]
+        format: String,
+        /// Shorthand for `--format json`
+        #[arg(long)]
+        json: bool,
+        /// Hydrate with latest verification status, coverage & gaps from `.yanluo/history.sqlite`
+        #[arg(long)]
+        with_status: bool,
+        /// Maximum number of coverage gaps to include in hydrated mode
+        #[arg(long, default_value_t = 10)]
+        max_gaps: usize,
+        /// Optional output file path (otherwise printed to stdout)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Inject/update the Markdown map between `<!-- yanluo:map:start -->` and `<!-- yanluo:map:end -->` in a file (e.g. AGENTS.md)
+        #[arg(long)]
+        inject: Option<PathBuf>,
     },
 }
 
@@ -505,13 +531,14 @@ fn main() -> ExitCode {
                             res.browser_report = latest.browser_report;
                             res.http_report = latest.http_report;
                             res.external_report = latest.external_report;
-                            res.coverage = Some(coverage::compute_coverage(
+                            res.coverage = Some(coverage::compute_coverage_with_config(
                                 &res.spec,
                                 res.logic_report.as_ref(),
                                 res.api_report.as_ref(),
                                 res.story_report.as_ref(),
                                 res.driver_report.as_ref(),
                                 res.browser_report.as_ref(),
+                                Some(&res.config),
                             ));
                             let any_failed = [
                                 res.logic_report.as_ref(),
@@ -562,6 +589,132 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+
+        Commands::Map {
+            project,
+            overlays,
+            format,
+            json,
+            with_status,
+            max_gaps,
+            out,
+            inject,
+        } => {
+            let eff_format = if json {
+                "json".to_string()
+            } else {
+                format.to_lowercase()
+            };
+            if !matches!(eff_format.as_str(), "md" | "markdown" | "json") {
+                eprintln!("Unknown format `{eff_format}`. Allowed: md | json");
+                return ExitCode::from(2);
+            }
+            if inject.is_some() && eff_format == "json" {
+                eprintln!("Error: `--inject` only supports Markdown format (`--format md`).");
+                return ExitCode::from(2);
+            }
+            if inject.is_some() && out.is_some() {
+                eprintln!("Error: specify either `--out` or `--inject`, not both.");
+                return ExitCode::from(2);
+            }
+
+            match analyze_and_check_with_options(
+                &project,
+                &RunOptions {
+                    overlays,
+                    ..Default::default()
+                },
+            ) {
+                Ok(mut res) => {
+                    if with_status {
+                        let db_file = yanluo_engine::history::project_history_db_path(
+                            &project,
+                            &res.config.storage,
+                        );
+                        if db_file.exists() {
+                            if let Ok(store) =
+                                HistoryStore::open_with_storage(&project, &res.config.storage)
+                            {
+                                if let Ok(Some(latest)) = store.load_latest_reports() {
+                                    res.logic_report = latest.logic_report;
+                                    res.api_report = latest.api_report;
+                                    res.story_report = latest.story_report;
+                                    res.driver_report = latest.driver_report;
+                                    res.browser_report = latest.browser_report;
+                                    res.http_report = latest.http_report;
+                                    res.external_report = latest.external_report;
+                                    res.coverage = Some(coverage::compute_coverage_with_config(
+                                        &res.spec,
+                                        res.logic_report.as_ref(),
+                                        res.api_report.as_ref(),
+                                        res.story_report.as_ref(),
+                                        res.driver_report.as_ref(),
+                                        res.browser_report.as_ref(),
+                                        Some(&res.config),
+                                    ));
+                                    let any_failed = [
+                                        res.logic_report.as_ref(),
+                                        res.api_report.as_ref(),
+                                        res.story_report.as_ref(),
+                                        res.driver_report.as_ref(),
+                                        res.browser_report.as_ref(),
+                                        res.http_report.as_ref(),
+                                        res.external_report.as_ref(),
+                                    ]
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|r| !r.passed);
+                                    if any_failed {
+                                        res.overall_passed = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let snapshot_present = snapshot_store::snapshot_path(&project).exists();
+                    let map = mapgen::build_codebase_map(
+                        &res,
+                        &mapgen::MapOptions {
+                            with_status,
+                            max_gaps,
+                            snapshot_present,
+                        },
+                    );
+                    let rendered = if eff_format == "json" {
+                        mapgen::generate_machine_json(&map)
+                    } else {
+                        mapgen::generate_agent_markdown(&map)
+                    };
+
+                    if let Some(inject_path) = inject {
+                        if let Err(e) = mapgen::inject_markdown_into_file(&inject_path, &rendered) {
+                            eprintln!("Failed to inject codebase map: {e}");
+                            return ExitCode::from(2);
+                        }
+                        println!("Codebase map injected into {}", inject_path.display());
+                    } else if let Some(path) = out {
+                        if let Some(parent) = path.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                        }
+                        if let Err(e) = std::fs::write(&path, rendered) {
+                            eprintln!("Failed to write codebase map: {e}");
+                            return ExitCode::from(2);
+                        }
+                        println!("Codebase map written to {}", path.display());
+                    } else {
+                        print!("{rendered}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
     }
 }
 

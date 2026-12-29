@@ -3,7 +3,7 @@ use yanluo_ir::{YanluoProjectConfig, ProjectSpec};
 
 use crate::{driver_runner, DriverSelection, EngineError, RunOptions};
 
-use super::{EngineOutput, EngineRunContext, VerificationEnginePlugin};
+use super::{resolve_effective_base_url, EngineOutput, EngineRunContext, VerificationEnginePlugin};
 
 /// Modular run tool for real multi-browser E2E verification (Chromium, Firefox, WebKit/Safari)
 /// including all pages, co-located `@story` flows & guaranteed `@cleanup`.
@@ -80,9 +80,13 @@ impl VerificationEnginePlugin for BrowserEnginePlugin {
             && !has_targeted
             && !ctx.manifest.scenarios.is_empty()
         {
-            let base_url = ctx.opts.base_url.as_deref().ok_or_else(|| {
-                EngineError::Driver("Browser driver requires `--base-url http://...`".to_string())
-            })?;
+            let base_url = resolve_effective_base_url(ctx.opts, ctx.config, "browser")
+                .ok_or_else(|| {
+                    EngineError::Driver(
+                        "Browser driver requires `--base-url http://...` or `base_url` in `yanluo.config.json`"
+                            .to_string(),
+                    )
+                })?;
             let browser_script = driver_runner::resolve_browser_driver_script(ctx.runtime_dir);
             if !browser_script.exists() {
                 return Err(EngineError::Driver(format!(

@@ -1435,6 +1435,7 @@ export async function POST(request: Request) {
         let generic_opts = RuntimeOptions {
             adapter: "generic-ts".to_string(),
             modules: BTreeMap::new(),
+            ..Default::default()
         };
         let (_plugin, generic_info) = resolve_runtime(&tmp, &generic_opts);
         assert_eq!(generic_info.id, "generic-ts");

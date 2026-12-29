@@ -254,6 +254,7 @@ impl RuntimePlugin for GoRuntimePlugin {
             }
         }
 
+        route_hints.domains = opts.domains.clone();
         if scan_comments {
             for (rel, src) in &go_files {
                 extract_native_contracts_into_spec(

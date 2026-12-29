@@ -7,6 +7,7 @@ pub mod driver_runner;
 pub mod engines;
 pub mod history;
 pub mod manifest;
+pub mod mapgen;
 pub mod snapshot_store;
 pub mod workbench;
 
@@ -143,7 +144,7 @@ pub fn analyze_and_check_with_options(
             config.plugins.auth.base_url = trimmed.to_string();
         }
     }
-    let runtime_opts = yanluo_analyzer::runtimes::RuntimeOptions::from_config(&config.plugins.runtime);
+    let runtime_opts = yanluo_analyzer::runtimes::RuntimeOptions::from_project_config(&config);
     let spec = yanluo_analyzer::analyze_project_with_runtime(project_root, &opts.overlays, &runtime_opts)?;
     let enforce_snapshot = opts.enforce_snapshot;
     let mut model_report = yanluo_model_checker::check_project(&spec);
@@ -188,7 +189,15 @@ pub fn analyze_and_check_with_options(
     let primary_blame = compute_primary_blame(&model_report, &VerificationReports::default());
     let overall_passed = primary_blame.is_none();
 
-    let coverage = Some(coverage::compute_coverage(&spec, None, None, None, None, None));
+    let coverage = Some(coverage::compute_coverage_with_config(
+        &spec,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&config),
+    ));
     Ok(FullCheckResult {
         spec,
         model_report,
@@ -337,13 +346,14 @@ pub fn verify_project_with_progress(
         &VerificationReports::from_result(&result),
     );
     result.overall_passed = result.primary_blame.is_none();
-    result.coverage = Some(coverage::compute_coverage(
+    result.coverage = Some(coverage::compute_coverage_with_config(
         &result.spec,
         result.logic_report.as_ref(),
         result.api_report.as_ref(),
         result.story_report.as_ref(),
         result.driver_report.as_ref(),
         result.browser_report.as_ref(),
+        Some(&result.config),
     ));
 
     let _ = agent_logs::write_run_logs(

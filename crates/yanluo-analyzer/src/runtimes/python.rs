@@ -376,6 +376,7 @@ impl RuntimePlugin for PythonRuntimePlugin {
             }
         }
 
+        route_hints.domains = opts.domains.clone();
         if scan_comments {
             for (rel, src) in &py_files {
                 let mut file_hints = route_hints.clone();

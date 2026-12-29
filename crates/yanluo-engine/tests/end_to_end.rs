@@ -9,8 +9,8 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 use yanluo_engine::{
-    analyze_and_check, docgen, snapshot_store, verify_project, verify_project_with_options,
-    verify_runtime_trace_file, DriverSelection, RunOptions,
+    analyze_and_check, config_store, docgen, mapgen, snapshot_store, verify_project,
+    verify_project_with_options, verify_runtime_trace_file, DriverSelection, RunOptions,
 };
 use yanluo_ir::BlameLayer;
 
@@ -1008,4 +1008,100 @@ document.getElementById('task-form').addEventListener('submit', async (e) => {
         browser_langs.len(),
         "Guaranteed @cleanup DELETE /api/tasks/task_42 must execute once per Playwright story"
     );
+}
+
+#[test]
+fn http_driver_falls_back_to_config_base_url_without_cli_flag() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"status":"ok"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let dir = make_temp_project("http_config_base_url");
+    std::fs::write(
+        dir.join("src/lib/api.ts"),
+        r#"
+/**
+ * @http GET /api/ping within 1s
+ *   ok: status 200, fields { status }
+ */
+export const pingContract = true;
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = yanluo_ir::YanluoProjectConfig::default();
+    for eng in &mut cfg.plugins.engines {
+        if eng.kind == "http-api" {
+            eng.base_url = Some(format!("http://127.0.0.1:{port}"));
+        }
+    }
+    config_store::save_config(&dir, &cfg).unwrap();
+
+    // Notice `base_url: None` — must fall back to `yanluo.config.json`!
+    let res = verify_project_with_options(
+        &dir,
+        &runtime_dir(),
+        &RunOptions {
+            driver: DriverSelection::Http,
+            base_url: None,
+            ..Default::default()
+        },
+    )
+    .expect("HTTP driver should resolve base_url from yanluo.config.json");
+    assert!(res.overall_passed, "expected pass via config base_url, got {:?}", res.http_report);
+    assert_eq!(res.http_report.as_ref().unwrap().passed_branches, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn generates_deterministic_machine_and_agent_codebase_map() {
+    let pg = playground_dir();
+    let res_pg = analyze_and_check(&pg, false).unwrap();
+    let snap_present = snapshot_store::snapshot_path(&pg).exists();
+    assert!(snap_present);
+    let map_pg = mapgen::build_codebase_map(
+        &res_pg,
+        &mapgen::MapOptions {
+            with_status: false,
+            max_gaps: 10,
+            snapshot_present: snap_present,
+        },
+    );
+    assert_eq!(map_pg.schema_version, 1);
+    assert_eq!(map_pg.mode, "static");
+    assert!(map_pg.status.is_none());
+    assert_eq!(
+        map_pg.commands.check_snapshot.as_deref(),
+        Some("yanluo check . --snapshot")
+    );
+    assert!(map_pg.invariants.len() >= 3);
+    assert!(map_pg.ui_contracts.iter().any(|u| u.component == "RegisterForm"));
+
+    let json_str = mapgen::generate_machine_json(&map_pg);
+    let parsed: mapgen::CodebaseMap =
+        serde_json::from_str(&json_str).expect("machine JSON must deserialize cleanly");
+    assert_eq!(parsed, map_pg);
+
+    let rust_ex = workspace_root().join("examples").join("rust");
+    let res_rs = analyze_and_check(&rust_ex, false).unwrap();
+    let map_rs = mapgen::build_codebase_map(&res_rs, &mapgen::MapOptions::default());
+    assert_eq!(map_rs.runtime.id, "rust-web");
+    assert!(map_rs.domains.iter().any(|d| d.name == "Tasks"));
+    assert!(map_rs.stories.iter().any(|s| s.target == "/tasks" && s.has_cleanup));
+    let md_rs = mapgen::generate_agent_markdown(&map_rs);
+    assert!(md_rs.contains("# Codebase Map — `rust`"));
+    assert!(md_rs.contains("**Tasks**"));
+    assert!(md_rs.contains("yanluo verify . --driver browser --only-story"));
 }

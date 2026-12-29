@@ -227,13 +227,14 @@ pub fn serve_workbench_with_options(
                     merge_single_browser_result_into_state(&mut initial_state, branch);
                 }
             }
-            initial_state.coverage = Some(crate::coverage::compute_coverage(
+            initial_state.coverage = Some(crate::coverage::compute_coverage_with_config(
                 &initial_state.spec,
                 initial_state.logic_report.as_ref(),
                 initial_state.api_report.as_ref(),
                 initial_state.story_report.as_ref(),
                 initial_state.driver_report.as_ref(),
                 initial_state.browser_report.as_ref(),
+                Some(&initial_state.config),
             ));
             Some(store)
         }
@@ -679,13 +680,14 @@ fn handle_request(request: tiny_http::Request, shared: &Arc<WorkbenchShared>) {
                             st.http_report = kept_http;
                             st.browser_report = kept_browser;
                             st.external_report = kept_external;
-                            st.coverage = Some(crate::coverage::compute_coverage(
+                            st.coverage = Some(crate::coverage::compute_coverage_with_config(
                                 &st.spec,
                                 st.logic_report.as_ref(),
                                 st.api_report.as_ref(),
                                 st.story_report.as_ref(),
                                 st.driver_report.as_ref(),
                                 st.browser_report.as_ref(),
+                                Some(&st.config),
                             ));
                         }
                     }
@@ -791,13 +793,14 @@ fn handle_request(request: tiny_http::Request, shared: &Arc<WorkbenchShared>) {
                         existing.failed_branches = existing.total_branches - existing.passed_branches;
                         existing.passed = existing.failed_branches == 0;
                         st.api_report = Some(existing);
-                        st.coverage = Some(crate::coverage::compute_coverage(
+                        st.coverage = Some(crate::coverage::compute_coverage_with_config(
                             &st.spec,
                             st.logic_report.as_ref(),
                             st.api_report.as_ref(),
                             st.story_report.as_ref(),
                             st.driver_report.as_ref(),
                             st.browser_report.as_ref(),
+                            Some(&st.config),
                         ));
                     }
                     if let Some(hist) = &shared.history {
@@ -1052,13 +1055,14 @@ fn handle_request(request: tiny_http::Request, shared: &Arc<WorkbenchShared>) {
         (Method::Get, "/api/coverage") => {
             let st = read_or_recover(&shared.state);
             let cov = st.coverage.clone().unwrap_or_else(|| {
-                crate::coverage::compute_coverage(
+                crate::coverage::compute_coverage_with_config(
                     &st.spec,
                     st.logic_report.as_ref(),
                     st.api_report.as_ref(),
                     st.story_report.as_ref(),
                     st.driver_report.as_ref(),
                     st.browser_report.as_ref(),
+                    Some(&st.config),
                 )
             });
             let body = serde_json::to_string(&cov).unwrap_or_else(|_| "{}".to_string());
@@ -1785,13 +1789,14 @@ fn handle_request(request: tiny_http::Request, shared: &Arc<WorkbenchShared>) {
                         st.http_report = kept_http;
                         st.browser_report = kept_browser;
                         st.external_report = kept_external;
-                        st.coverage = Some(crate::coverage::compute_coverage(
+                        st.coverage = Some(crate::coverage::compute_coverage_with_config(
                             &st.spec,
                             st.logic_report.as_ref(),
                             st.api_report.as_ref(),
                             st.story_report.as_ref(),
                             st.driver_report.as_ref(),
                             st.browser_report.as_ref(),
+                            Some(&st.config),
                         ));
                         serde_json::to_string(&*st).unwrap_or_else(|_| "{}".to_string())
                     };
@@ -2210,13 +2215,14 @@ fn handle_request(request: tiny_http::Request, shared: &Arc<WorkbenchShared>) {
                         st.http_report = kept_http;
                         st.browser_report = kept_browser;
                         st.external_report = kept_external;
-                        st.coverage = Some(crate::coverage::compute_coverage(
+                        st.coverage = Some(crate::coverage::compute_coverage_with_config(
                             &st.spec,
                             st.logic_report.as_ref(),
                             st.api_report.as_ref(),
                             st.story_report.as_ref(),
                             st.driver_report.as_ref(),
                             st.browser_report.as_ref(),
+                            Some(&st.config),
                         ))
                         .or(kept_coverage);
                     }

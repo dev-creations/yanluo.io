@@ -382,6 +382,7 @@ impl RuntimePlugin for LaravelRuntimePlugin {
             }
         }
 
+        route_hints.domains = opts.domains.clone();
         if scan_comments {
             for (rel, src) in &php_files {
                 extract_native_contracts_into_spec(

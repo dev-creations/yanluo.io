@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use yanluo_ir::{
-    FunctionContract, LogicCaseSpec, ParamSpec, ProjectSpec, SourceLocation, StateContract,
+    DomainRuleConfig, FunctionContract, LogicCaseSpec, ParamSpec, ProjectSpec, SourceLocation,
+    StateContract,
 };
 
 use crate::jsdoc::parse_jsdoc;
@@ -46,6 +47,8 @@ pub struct RouteHints {
     pub by_file: BTreeMap<String, String>,
     /// File-level URL prefix (e.g. Python `APIRouter(prefix="/api")` or Axum `.nest("/api", ...)`)
     pub file_prefix: Option<String>,
+    /// Optional project-configured domain rules (`yanluo.config.json -> domains`)
+    pub domains: Vec<DomainRuleConfig>,
 }
 
 impl RouteHints {
@@ -256,7 +259,11 @@ pub fn extract_native_contracts_into_spec(
                 }
             }
             if st.feature == "General" {
-                st.feature = infer_feature_from_path(&st.target, rel_path);
+                st.feature = yanluo_ir::domain::infer_feature_from_route_or_path(
+                    &st.target,
+                    rel_path,
+                    &route_hints.domains,
+                );
             }
             let key = (st.id.clone(), st.location.file.clone(), st.location.line);
             if seen_stories.insert(key) {
@@ -1465,26 +1472,7 @@ pub fn extract_first_quoted(s: &str) -> Option<String> {
 }
 
 pub fn infer_feature_from_path(target: &str, rel_path: &str) -> String {
-    let p = format!("{target} {rel_path}").replace('\\', "/").to_lowercase();
-    let rules: [(&str, &[&str]); 11] = [
-        ("Admin", &["/admin", "admin/"]),
-        ("Auth", &["/login", "/register", "(auth)", "/auth"]),
-        ("Dashboard", &["/dashboard"]),
-        ("Tasks", &["/tasks", "task"]),
-        ("Decks", &["/decks", "deck"]),
-        ("Goals", &["/goals"]),
-        ("Practice", &["/practice"]),
-        ("Dictionary", &["/dictionary"]),
-        ("Blog & Content", &["/blog"]),
-        ("Resources & Grammar", &["/resources", "/grammar", "/courses", "/level"]),
-        ("Profile & Billing", &["/profile", "/pricing", "/settings"]),
-    ];
-    for (name, pats) in rules {
-        if pats.iter().any(|k| p.contains(k)) {
-            return name.to_string();
-        }
-    }
-    "App".to_string()
+    yanluo_ir::domain::infer_feature_from_route_or_path(target, rel_path, &[])
 }
 
 /// Helper to create a minimal empty `ProjectSpec` for unit tests.

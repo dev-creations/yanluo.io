@@ -217,6 +217,7 @@ impl RuntimePlugin for RustRuntimePlugin {
             }
         }
 
+        route_hints.domains = opts.domains.clone();
         if scan_comments {
             for (rel, src) in &rs_files {
                 extract_native_contracts_into_spec(

@@ -17,6 +17,8 @@ pub struct YanluoProjectConfig {
     pub accounts: Vec<AccountConfig>,
     #[serde(default, skip_serializing_if = "HooksConfig::is_empty")]
     pub hooks: HooksConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<DomainRuleConfig>,
 }
 
 fn default_schema_version() -> u32 {
@@ -31,8 +33,26 @@ impl Default for YanluoProjectConfig {
             plugins: PluginsConfig::default(),
             accounts: default_accounts(),
             hooks: HooksConfig::default(),
+            domains: Vec::new(),
         }
     }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Optional project-specific domain grouping rule (`yanluo.config.json -> domains`).
+/// Used consistently across coverage, analyzer feature inference, and `yanluo map`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DomainRuleConfig {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub critical: bool,
 }
 
 fn default_hook_timeout_ms() -> u64 {
@@ -695,5 +715,35 @@ mod tests {
         assert!(roundtrip_json.contains("\"hooks\""));
         let roundtripped: YanluoProjectConfig = serde_json::from_str(&roundtrip_json).unwrap();
         assert_eq!(roundtripped.hooks, parsed.hooks);
+    }
+
+    #[test]
+    fn domains_config_default_empty_skip_and_roundtrip() {
+        let default_cfg = YanluoProjectConfig::default();
+        assert!(default_cfg.domains.is_empty());
+        let serialized = serde_json::to_string(&default_cfg).unwrap();
+        assert!(
+            !serialized.contains("\"domains\""),
+            "empty domains should be omitted when serializing default config"
+        );
+
+        let raw = r#"{
+            "schema_version": 2,
+            "domains": [
+                {
+                    "name": "Billing",
+                    "routes": ["/pricing", "/api/billing/*"],
+                    "paths": ["src/billing/**"],
+                    "critical": true
+                }
+            ]
+        }"#;
+        let parsed: YanluoProjectConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.domains.len(), 1);
+        assert_eq!(parsed.domains[0].name, "Billing");
+        assert!(parsed.domains[0].critical);
+        let roundtrip: YanluoProjectConfig =
+            serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(roundtrip.domains, parsed.domains);
     }
 }

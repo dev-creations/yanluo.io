@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use yanluo_driver_proto::DriverVerificationReport;
 use yanluo_ir::{
-    CoverageDimension, CoverageGap, CoverageReport, DomainCoverageRow, ProjectSpec, UiComponentSpec,
+    domain::{is_critical_domain, is_generic_domain_label, resolve_domain, DEFAULT_DOMAIN},
+    CoverageDimension, CoverageGap, CoverageReport, DomainCoverageRow, PageRoute, ProjectSpec,
+    UiComponentSpec, YanluoProjectConfig,
 };
 
 fn pct(covered: usize, total: usize) -> u8 {
@@ -12,27 +14,26 @@ fn pct(covered: usize, total: usize) -> u8 {
     ((covered * 100) / total).min(100) as u8
 }
 
-fn derive_domain(path_or_route: &str) -> &'static str {
-    let p = path_or_route.replace('\\', "/").to_lowercase();
-    let checks: [(&str, &[&str]); 11] = [
-        ("Admin", &["/admin", "admin/"]),
-        ("Auth", &["/login", "/register", "/auth", "(auth)", "password", "sign-in", "signup"]),
-        ("Dashboard", &["/dashboard", "dashboard"]),
-        ("Decks", &["/decks", "deck"]),
-        ("Goals", &["/goals", "goal"]),
-        ("Practice & SRS", &["/practice", "/training", "/review", "srs", "flashcard", "quiz"]),
-        ("Dictionary", &["/dictionary", "vocable", "hanzi", "pinyin"]),
-        ("Blog & Resources", &["/grammar", "/resources", "/blog", "/courses"]),
-        ("Pricing & Billing", &["/pricing", "/subscription", "plan-selector", "stripe"]),
-        ("Profile & Account", &["/profile", "/settings", "account"]),
-        ("Newsletter & Feedback", &["newsletter", "feedback", "report-content"]),
-    ];
-    for (label, patterns) in checks {
-        if patterns.iter().any(|kw| p.contains(kw)) {
-            return label;
-        }
+fn is_important_page(p: &PageRoute, domain: &str, config: Option<&YanluoProjectConfig>) -> bool {
+    let rules = config.map(|c| c.domains.as_slice()).unwrap_or(&[]);
+    if is_critical_domain(domain, rules) {
+        return true;
     }
-    "App / Other"
+    if p.is_client || !p.imported_components.is_empty() {
+        return true;
+    }
+    let static_segs = p
+        .route
+        .split('/')
+        .filter(|s| {
+            !s.is_empty()
+                && !s.starts_with('[')
+                && !s.starts_with(':')
+                && !s.starts_with('{')
+                && !(s.starts_with('(') && s.ends_with(')'))
+        })
+        .count();
+    static_segs <= 1
 }
 
 fn is_interactive_component(c: &UiComponentSpec) -> bool {
@@ -62,6 +63,27 @@ pub fn compute_coverage(
     driver_report: Option<&DriverVerificationReport>,
     browser_report: Option<&DriverVerificationReport>,
 ) -> CoverageReport {
+    compute_coverage_with_config(
+        spec,
+        logic_report,
+        api_report,
+        story_report,
+        driver_report,
+        browser_report,
+        None,
+    )
+}
+
+pub fn compute_coverage_with_config(
+    spec: &ProjectSpec,
+    logic_report: Option<&DriverVerificationReport>,
+    api_report: Option<&DriverVerificationReport>,
+    story_report: Option<&DriverVerificationReport>,
+    driver_report: Option<&DriverVerificationReport>,
+    browser_report: Option<&DriverVerificationReport>,
+    config: Option<&YanluoProjectConfig>,
+) -> CoverageReport {
+    let domain_rules = config.map(|c| c.domains.as_slice()).unwrap_or(&[]);
     let mut gaps: Vec<CoverageGap> = Vec::new();
 
     // Index verified results
@@ -127,6 +149,17 @@ pub fn compute_coverage(
     }
     let mut domains_map: BTreeMap<String, DomAcc> = BTreeMap::new();
 
+    // Map explicit non-generic story @feature labels to their target page route so a page and
+    // its co-located @story land in the same domain row when no explicit config rule overrides.
+    let mut story_feature_by_page_route: HashMap<String, String> = HashMap::new();
+    for st in &spec.stories {
+        if st.target_kind == "page" && !is_generic_domain_label(&st.feature) {
+            story_feature_by_page_route
+                .entry(st.target.to_lowercase())
+                .or_insert_with(|| st.feature.trim().to_string());
+        }
+    }
+
     // 1. Pages coverage (exclude catchall)
     let concrete_pages: Vec<_> = spec
         .pages
@@ -136,9 +169,16 @@ pub fn compute_coverage(
     let mut pages_covered = 0usize;
     let mut pages_with_story = 0usize;
     let mut pages_browser_verified = 0usize;
+    let mut sample_page_by_domain: BTreeMap<String, &PageRoute> = BTreeMap::new();
+    let mut page_route_by_file: HashMap<String, &str> = HashMap::new();
 
     for p in &concrete_pages {
-        let dom = derive_domain(&format!("{} {}", p.route, p.file_path)).to_string();
+        page_route_by_file.insert(p.file_path.replace('\\', "/").to_lowercase(), p.route.as_str());
+        let story_feat = story_feature_by_page_route
+            .get(&p.route.to_lowercase())
+            .map(String::as_str);
+        let dom = resolve_domain(Some(&p.route), Some(&p.file_path), story_feat, domain_rules);
+        sample_page_by_domain.entry(dom.clone()).or_insert(*p);
         let acc = domains_map.entry(dom.clone()).or_default();
         acc.pages_total += 1;
 
@@ -169,11 +209,7 @@ pub fn compute_coverage(
                 action_target: Some(p.file_path.clone()),
             });
         } else if !has_story && !has_browser {
-            let is_important = p.route.contains("/admin")
-                || p.route.contains("/dashboard")
-                || p.route.contains("/decks")
-                || p.route.contains("/practice")
-                || p.route.contains("/pricing");
+            let is_important = is_important_page(p, &dom, config);
             gaps.push(CoverageGap {
                 priority: if is_important { "medium" } else { "low" }.to_string(),
                 category: "page".to_string(),
@@ -192,7 +228,7 @@ pub fn compute_coverage(
     let mut apis_covered = 0usize;
     let mut apis_with_contract = 0usize;
     for a in &spec.api_routes {
-        let dom = derive_domain(&a.route).to_string();
+        let dom = resolve_domain(Some(&a.route), Some(&a.file_path), None, domain_rules);
         let acc = domains_map.entry(dom.clone()).or_default();
         acc.apis_total += 1;
 
@@ -245,7 +281,10 @@ pub fn compute_coverage(
     let mut inter_covered = 0usize;
 
     for c in &interactive_comps {
-        let dom = derive_domain(&c.module_path).to_string();
+        let comp_route = page_route_by_file
+            .get(&c.module_path.replace('\\', "/").to_lowercase())
+            .copied();
+        let dom = resolve_domain(comp_route, Some(&c.module_path), None, domain_rules);
         let acc = domains_map.entry(dom.clone()).or_default();
         acc.inter_total += 1;
 
@@ -276,7 +315,16 @@ pub fn compute_coverage(
 
     // 4. Stories (real Chromium E2E) & Business Logic
     for st in &spec.stories {
-        let dom = derive_domain(&format!("{} {}", st.feature, st.target)).to_string();
+        let story_route = if st.target_kind == "page" {
+            Some(st.target.as_str())
+        } else {
+            None
+        };
+        let story_file = st
+            .target_file
+            .as_deref()
+            .or(Some(st.location.file.as_str()));
+        let dom = resolve_domain(story_route, story_file, Some(&st.feature), domain_rules);
         domains_map.entry(dom).or_default().stories += 1;
     }
 
@@ -308,10 +356,8 @@ pub fn compute_coverage(
 
     // Flag core domains that have pages but zero co-located real Browser @story contracts
     for (dom, acc) in &domains_map {
-        if acc.pages_total > 0 && acc.stories == 0 && dom != "App / Other" {
-            let sample_page = concrete_pages
-                .iter()
-                .find(|p| derive_domain(&format!("{} {}", p.route, p.file_path)) == dom.as_str());
+        if acc.pages_total > 0 && acc.stories == 0 && dom != DEFAULT_DOMAIN {
+            let sample_page = sample_page_by_domain.get(dom).copied();
             gaps.push(CoverageGap {
                 priority: "medium".to_string(),
                 category: "story".to_string(),
@@ -456,5 +502,141 @@ pub fn compute_coverage(
         high_gap_count,
         medium_gap_count,
         low_gap_count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yanluo_ir::{ApiRouteSpec, DomainRuleConfig, SourceLocation, UserStorySpec};
+
+    fn empty_spec() -> ProjectSpec {
+        ProjectSpec {
+            project_name: "acme".into(),
+            root_dir: ".".into(),
+            types: BTreeMap::new(),
+            states: vec![],
+            functions: vec![],
+            ui_components: vec![],
+            pages: vec![],
+            stylesheets: vec![],
+            api_routes: vec![],
+            http_contracts: vec![],
+            env_vars: vec![],
+            stories: vec![],
+            logic_cases: vec![],
+            runtime: None,
+            skipped_files: vec![],
+        }
+    }
+
+    #[test]
+    fn coverage_groups_arbitrary_project_domains_generically_and_honors_config_and_feature() {
+        let mut spec = empty_spec();
+        spec.pages.push(PageRoute {
+            route: "/[lang]/monitors/[id]".into(),
+            file_path: "app/[lang]/monitors/[id]/page.tsx".into(),
+            component_name: Some("MonitorPage".into()),
+            imported_components: vec![],
+            dynamic_imports: vec![],
+            dynamic_params: vec!["lang".into(), "id".into()],
+            is_async_rsc: true,
+            is_client: false,
+        });
+        spec.pages.push(PageRoute {
+            route: "/checkout".into(),
+            file_path: "app/checkout/page.tsx".into(),
+            component_name: Some("CheckoutPage".into()),
+            imported_components: vec![],
+            dynamic_imports: vec![],
+            dynamic_params: vec![],
+            is_async_rsc: false,
+            is_client: true,
+        });
+        spec.api_routes.push(ApiRouteSpec {
+            route: "/api/v1/monitors/[id]".into(),
+            file_path: "app/api/v1/monitors/[id]/route.ts".into(),
+            methods: vec!["GET".into()],
+            observed_statuses: vec![200],
+            observed_error_codes: vec![],
+            observed_json_keys: vec![],
+            requires_auth: true,
+            has_rate_limit: false,
+            uses_validation: false,
+            method_schemas: vec![],
+            location: SourceLocation {
+                file: "app/api/v1/monitors/[id]/route.ts".into(),
+                line: 1,
+                col: 1,
+            },
+        });
+        spec.stories.push(UserStorySpec {
+            id: "story_checkout".into(),
+            title: "Complete checkout".into(),
+            feature: "Revenue".into(),
+            description: None,
+            target_kind: "page".into(),
+            target: "/checkout".into(),
+            target_file: Some("app/checkout/page.tsx".into()),
+            role: Some("user".into()),
+            env_overrides: BTreeMap::new(),
+            props_json: None,
+            steps: vec![],
+            cleanup: vec![],
+            location: SourceLocation {
+                file: "app/checkout/page.tsx".into(),
+                line: 10,
+                col: 1,
+            },
+        });
+
+        // Without config: `/[lang]/monitors/[id]` + `/api/v1/monitors/[id]` unify into "Monitors",
+        // and `/checkout` inherits explicit `@feature Revenue` from its co-located story.
+        let report = compute_coverage(&spec, None, None, None, None, None);
+        let mon = report
+            .domains
+            .iter()
+            .find(|d| d.domain == "Monitors")
+            .expect("Monitors domain derived generically");
+        assert_eq!(mon.pages_total, 1);
+        assert_eq!(mon.apis_total, 1);
+
+        let rev = report
+            .domains
+            .iter()
+            .find(|d| d.domain == "Revenue")
+            .expect("explicit @feature honored and unified with page");
+        assert_eq!(rev.pages_total, 1);
+        assert_eq!(rev.stories_count, 1);
+        assert!(
+            !report
+                .gaps
+                .iter()
+                .any(|g| g.category == "story" && g.domain == "Revenue"),
+            "domain with co-located story must not report missing-story gap"
+        );
+
+        // With config: explicit `yanluo.config.json -> domains` overrides grouping & criticality
+        let mut cfg = YanluoProjectConfig::default();
+        cfg.domains.push(DomainRuleConfig {
+            name: "Uptime".into(),
+            routes: vec!["/[lang]/monitors/*".into(), "/api/v1/monitors/*".into()],
+            paths: vec![],
+            critical: true,
+        });
+        let configured = compute_coverage_with_config(&spec, None, None, None, None, None, Some(&cfg));
+        let uptime = configured
+            .domains
+            .iter()
+            .find(|d| d.domain == "Uptime")
+            .expect("configured domain name applied");
+        assert_eq!(uptime.pages_total, 1);
+        assert_eq!(uptime.apis_total, 1);
+        let mon_gap = configured
+            .gaps
+            .iter()
+            .find(|g| g.category == "page" && g.domain == "Uptime")
+            .expect("page gap for Uptime");
+        assert_eq!(mon_gap.priority, "medium", "critical domain elevates page gap priority");
     }
 }

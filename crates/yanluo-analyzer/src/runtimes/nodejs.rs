@@ -269,6 +269,7 @@ impl RuntimePlugin for NodeJsRuntimePlugin {
             }
         }
 
+        route_hints.domains = opts.domains.clone();
         if scan_comments {
             for (rel, src) in &js_files {
                 extract_native_contracts_into_spec(

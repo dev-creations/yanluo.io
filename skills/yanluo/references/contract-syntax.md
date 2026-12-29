@@ -112,6 +112,7 @@ Supported `@ui.action` branch effects:
 | `yanluo snapshot <dir> [--update]` | Create or diff `yanluo.snapshot.json` |
 | `yanluo verify <dir> --driver <code-ui\|http\|browser\|external\|all> [--base-url <url>] [--only-route <r>] [--only-story <id>] [--ci] [--junit <path>] [--summary <path>] [--json-report <path>] [--json]` | Execute verification pipeline |
 | `yanluo docs <dir> [--format md\|html] [--out <path>]` | Generate living verified product documentation (hydrates `.yanluo/history.sqlite`) |
+| `yanluo map <dir> [--format md\|json] [--json] [--with-status] [--max-gaps <n>] [--out <path>\|--inject <file>]` | Generate compact, deterministic machine/agent codebase map (Markdown or JSON; `--inject` updates `<!-- yanluo:map:start -->`...`<!-- yanluo:map:end -->`) |
 | `yanluo trace <dir> --input <file.jsonl> [--export-repro <path>] [--json]` | Verify runtime JSONL traces (`ENVIRONMENT_DRIFT` vs `RUNTIME_BUG`) |
 | `yanluo workbench <dir> [--port 4173]` | Launch interactive Yanluo Workbench UI |
 
@@ -151,9 +152,14 @@ Supported `@ui.action` branch effects:
     { "id": "guest", "label": "Guest (Anonymous)", "role": "guest", "auth": "none" },
     { "id": "admin", "label": "Admin", "role": "admin", "auth": "env", "email_env": "YANLUO_ADMIN_EMAIL", "password_env": "YANLUO_ADMIN_PASSWORD" },
     { "id": "api_user", "label": "API Key User", "role": "user", "auth": "token_env", "token_env": "API_KEY", "include_routes": ["/api/v1/*"], "exclude_routes": ["/api/v1/openapi.json"] }
+  ],
+  "domains": [
+    { "name": "Billing", "routes": ["/pricing", "/api/billing/*"], "paths": ["src/billing/**"], "critical": true }
   ]
 }
 ```
+
+- `domains` optionally groups routes and source file paths into project-specific domains (with optional `"critical": true`) used by coverage, analyzer feature inference, and `yanluo map`. Without `domains`, Yanluo derives domains generically from `@feature` and route/path segments.
 
 - `exclude_routes` (alias `ignore_routes`) on `browser-e2e` / `http-api` skips matching routes during automatic sweeps (supports `:param`, `[param]`, `{param}`, `*`, and `**`).
 - `include_routes` and `exclude_routes` on an account scope which protected routes that account is tested against (ideal when customer APIs and internal APIs use separate credentials).

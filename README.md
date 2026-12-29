@@ -197,8 +197,12 @@ yanluo verify ./my-app --driver browser --base-url http://localhost:3000 --only-
 yanluo verify ./my-app --driver all --base-url http://localhost:3000 \
   --ci --junit yanluo-junit.xml --summary yanluo-summary.md
 
-# Generate living, verified product documentation
+# Generate living, verified product documentation (human-facing)
 yanluo docs ./my-app --format html --out docs/product-spec.html
+
+# Generate compact, deterministic machine/agent codebase documentation (Markdown or JSON)
+yanluo map ./my-app --format md --inject AGENTS.md
+yanluo map ./my-app --format json --out .yanluo/map.json --with-status
 
 # Verify production JSONL runtime traces and export minimal repro scenarios
 yanluo trace ./my-app --input traces.jsonl --export-repro repro.json
@@ -269,6 +273,9 @@ Create an `yanluo.config.json` in your project root (or configure it directly fr
   "accounts": [
     { "id": "guest", "label": "Guest (Anonymous)", "role": "guest", "auth": "none" },
     { "id": "admin", "label": "Admin", "role": "admin", "auth": "env", "email_env": "YANLUO_ADMIN_EMAIL", "password_env": "YANLUO_ADMIN_PASSWORD" }
+  ],
+  "domains": [
+    { "name": "Billing", "routes": ["/pricing", "/api/billing/*"], "paths": ["src/billing/**"], "critical": true }
   ]
 }
 ```
@@ -287,7 +294,7 @@ Create an `yanluo.config.json` in your project root (or configure it directly fr
   - `yanluo-driver-http` — Native Rust HTTP/1.1 API driver (`BACKEND_DEFECT`)
   - `yanluo-driver-runtime` — Passive runtime trace & invariant verifier (`ENVIRONMENT_DRIFT` vs `RUNTIME_BUG` + repro export)
   - `yanluo-engine` — Modular `EngineRegistry`, blame pipeline, coverage analysis, living docgen, SQLite history (`.yanluo/history.sqlite`), AI agent logs (`.yanluo/logs/`), CI reports, snapshots, and Workbench server
-  - `yanluo-cli` — `yanluo` CLI binary (`discover`, `check`, `snapshot`, `verify`, `trace`, `workbench`, `docs`)
+  - `yanluo-cli` — `yanluo` CLI binary (`discover`, `check`, `snapshot`, `verify`, `trace`, `workbench`, `docs`, `map`)
 - `runtimes/` — Pluggable execution drivers & SDKs:
   - `runtimes/code-ui-driver/` — Deterministic Next.js/React bundler (`esbuild`), virtual shims, effect interception, headless logic/UI/API verifiers, auth plugins, and TypeScript-checked Workbench UI
   - `runtimes/browser-driver/` — Modular Playwright driver for Chromium, Firefox, and WebKit/Safari with live screencast, `@story` execution, and `@cleanup`

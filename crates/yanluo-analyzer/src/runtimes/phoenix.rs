@@ -259,6 +259,7 @@ impl RuntimePlugin for PhoenixRuntimePlugin {
             }
         }
 
+        route_hints.domains = opts.domains.clone();
         if scan_comments {
             for (rel, src) in &ex_files {
                 extract_native_contracts_into_spec(

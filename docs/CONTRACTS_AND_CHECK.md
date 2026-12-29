@@ -95,7 +95,7 @@ export function NewsletterForm() { /* ... */ }
 
 ## 4. Contract Snapshots & Silent Drift Detection (`yanluo snapshot`)
 
-Lock a cryptographic hash (SHA-256) of your public contracts (`@state`, `@http`, `@story`, `@ui.action`, `@case`, API routes, pages) into `yanluo.snapshot.json`:
+Lock a cryptographic hash (SHA-256) of your public contracts (`@state`, `@http` including status/fields/body assertions, `@story` including steps/role/`@cleanup`, `@ui.action`, `@case`, function signatures & `@assumes`, and extracted types) into `yanluo.snapshot.json`:
 
 ```bash
 # Create or update the baseline snapshot
@@ -105,11 +105,35 @@ yanluo snapshot ./my-app --update
 yanluo check ./my-app --snapshot
 ```
 
-When a contract changes unexpectedly, Yanluo emits `SNAPSHOT_DRIFT` with an exact diff of added/removed/modified contracts.
+When a contract changes unexpectedly, Yanluo emits `SNAPSHOT_DRIFT` with an exact diff of added/removed/modified contracts (including removed `@cleanup` steps, changed `@as` roles, weakened `@http` field assertions, or modified `@case` rules).
 
 ---
 
-## 5. Living Product Documentation (`yanluo docs`)
+## 5. Machine & Agent Codebase Documentation (`yanluo map`)
+
+Generate a compact, deterministic codebase map directly from `SpecIR` for AI coding agents, `AGENTS.md`, or downstream automation — in Markdown or structured JSON:
+
+```bash
+# Deterministic Markdown map (safe to commit; zero volatile runtime diffs)
+yanluo map ./my-app --format md
+
+# Inject or update in-place between <!-- yanluo:map:start --> and <!-- yanluo:map:end -->
+yanluo map ./my-app --inject AGENTS.md
+
+# Structured machine-readable JSON (optionally hydrated with .yanluo/history.sqlite)
+yanluo map ./my-app --format json --with-status --out .yanluo/map.json
+```
+
+`yanluo map` includes:
+- Detected runtime, source roots, snapshot status, active engines, and non-secret test account roles
+- Ready-to-run verification commands and runtime-aware change-impact rules
+- Project-agnostic domain table (configured via `yanluo.config.json -> domains`, `@feature`, or generic route/path segments)
+- Active `@state` / `@always` / `@eventually` / `@assumes` invariants with exact `file:line` locations
+- Co-located `@story` index, API/contract surface, and (with `--with-status`) coverage summary, top gaps, and active failures
+
+---
+
+## 6. Living Product Documentation (`yanluo docs`)
 
 Generate human-readable product documentation directly from your verified source code — automatically hydrated with the latest pass/fail results from `.yanluo/history.sqlite`:
 
@@ -129,7 +153,7 @@ Living docs include:
 
 ---
 
-## 6. Runtime Trace Verification (`yanluo trace`)
+## 7. Runtime Trace Verification (`yanluo trace`)
 
 Verify passive production/staging JSONL traces emitted by `runtimes/trace-sdk` against your `@state`, `@always`, `@eventually`, and `@assumes` contracts:
 
@@ -143,7 +167,7 @@ Yanluo distinguishes between:
 
 ---
 
-## 7. Blame Layers Reference
+## 8. Blame Layers Reference
 
 Every Yanluo failure is attributed to one strict layer so humans and AI agents fix upstream root causes first:
 

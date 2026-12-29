@@ -3,7 +3,7 @@ use yanluo_ir::{YanluoProjectConfig, ProjectSpec};
 
 use crate::{driver_runner, DriverSelection, EngineError, RunOptions};
 
-use super::{EngineOutput, EngineRunContext, VerificationEnginePlugin};
+use super::{resolve_effective_base_url, EngineOutput, EngineRunContext, VerificationEnginePlugin};
 
 /// Modular run tool for HTTP / API route verification (live HTTP or in-process) including auth accounts.
 pub struct HttpApiEnginePlugin;
@@ -58,9 +58,13 @@ impl VerificationEnginePlugin for HttpApiEnginePlugin {
             return Ok(EngineOutput::default());
         }
         if ctx.opts.driver == DriverSelection::Http {
-            let base_url = ctx.opts.base_url.as_deref().ok_or_else(|| {
-                EngineError::Driver("HTTP driver requires `--base-url http://...`".to_string())
-            })?;
+            let base_url = resolve_effective_base_url(ctx.opts, ctx.config, "http-api")
+                .ok_or_else(|| {
+                    EngineError::Driver(
+                        "HTTP driver requires `--base-url http://...` or `base_url` in `yanluo.config.json`"
+                            .to_string(),
+                    )
+                })?;
             if !ctx.spec.http_contracts.is_empty() {
                 let hr = yanluo_driver_http::verify_http_contracts(ctx.spec, base_url)
                     .map_err(|e| EngineError::Driver(e.to_string()))?;

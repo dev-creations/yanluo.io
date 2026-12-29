@@ -482,7 +482,11 @@ pub fn analyze_file_with_runtime(
             st.target_file = Some(rel_path.to_string());
         }
         if st.feature == "General" {
-            st.feature = infer_story_feature_from_path(&st.target, rel_path);
+            st.feature = yanluo_ir::domain::infer_feature_from_route_or_path(
+                &st.target,
+                rel_path,
+                &runtime_opts.domains,
+            );
         }
     }
 
@@ -2179,28 +2183,6 @@ fn jsx_attr_handler_name(val: &Option<JSXAttributeValue<'_>>, source: &str) -> O
         }
         _ => None,
     }
-}
-
-fn infer_story_feature_from_path(target: &str, rel_path: &str) -> String {
-    let p = format!("{target} {rel_path}").replace('\\', "/").to_lowercase();
-    let rules: [(&str, &[&str]); 10] = [
-        ("Admin", &["/admin", "admin/"]),
-        ("Auth", &["/login", "/register", "(auth)", "/auth"]),
-        ("Dashboard", &["/dashboard"]),
-        ("Decks", &["/decks"]),
-        ("Goals", &["/goals"]),
-        ("Practice", &["/practice"]),
-        ("Dictionary", &["/dictionary"]),
-        ("Blog & Content", &["/blog"]),
-        ("Resources & Grammar", &["/resources", "/grammar", "/courses", "/level"]),
-        ("Profile & Billing", &["/profile", "/pricing", "/settings"]),
-    ];
-    for (name, pats) in rules {
-        if pats.iter().any(|k| p.contains(k)) {
-            return name.to_string();
-        }
-    }
-    "App".to_string()
 }
 
 #[cfg(test)]

@@ -408,13 +408,14 @@ pub(super) fn merge_single_browser_result_into_state(
         results: vec![res],
     };
     st.browser_report = merge_browser_reports(st.browser_report.take(), Some(delta));
-    st.coverage = Some(crate::coverage::compute_coverage(
+    st.coverage = Some(crate::coverage::compute_coverage_with_config(
         &st.spec,
         st.logic_report.as_ref(),
         st.api_report.as_ref(),
         st.story_report.as_ref(),
         st.driver_report.as_ref(),
         st.browser_report.as_ref(),
+        Some(&st.config),
     ));
 }
 
@@ -748,13 +749,14 @@ pub(super) fn start_background_verification_targeted(
                         &crate::VerificationReports::from_result(&st),
                     );
                     st.overall_passed = st.primary_blame.is_none();
-                    st.coverage = Some(crate::coverage::compute_coverage(
+                    st.coverage = Some(crate::coverage::compute_coverage_with_config(
                         &st.spec,
                         st.logic_report.as_ref(),
                         st.api_report.as_ref(),
                         st.story_report.as_ref(),
                         st.driver_report.as_ref(),
                         st.browser_report.as_ref(),
+                        Some(&st.config),
                     ));
                     let eng_lbl = history_label
                         .as_deref()

@@ -46,21 +46,26 @@ Follow this fast feedback loop whenever writing or fixing tests:
 # 0. If a human or watch run just failed, read the compact AI triage log first:
 cat .yanluo/logs/failures.md
 
-# 1. Discover existing routes, APIs, components & coverage gaps (Next.js, Python FastAPI/Django, PHP Laravel, Generic TS)
+# 1. Generate a compact machine/agent codebase map (domains, invariants, stories, fast verify commands)
+yanluo map .
+# or structured JSON hydrated with the latest SQLite status & coverage gaps:
+yanluo map . --json --with-status
+
+# 2. Discover existing routes, APIs, components & coverage gaps (all supported runtimes)
 yanluo discover .
 
-# 2. Check static spec & UI consistency (instant, Rust-only)
+# 3. Check static spec & UI consistency (instant, Rust-only; add --snapshot to enforce yanluo.snapshot.json)
 yanluo check .
 
-# 3. Fast targeted verification of just the route or story you touched (~3-10s)
+# 4. Fast targeted verification of just the route or story you touched (~3-10s)
 yanluo verify . --driver browser --base-url http://localhost:3000 --only-story story_my_story_slug
 # or by route:
 yanluo verify . --driver browser --base-url http://localhost:3000 --only-route /en/decks
 
-# 4. Run logic + UI contracts + APIs (without full browser sweep)
+# 5. Run logic + UI contracts + APIs (without full browser sweep)
 yanluo verify . --driver code-ui --ci
 
-# 5. Full CI verification with JUnit & Markdown summary
+# 6. Full CI verification with JUnit & Markdown summary
 yanluo verify . --driver all --base-url http://localhost:3000 --ci --junit yanluo-junit.xml --summary yanluo-summary.md
 ```
 
@@ -171,8 +176,11 @@ Yanluo attributes every defect to a strict layer — fix upstream defects first:
 - **Runtimes (`plugins.runtime.adapter`):** `"auto"` (default) auto-detects **Next.js App Router** (`nextjs-app-router`), **Node.js** (`nodejs`), **PHP Laravel / Symfony / Slim** (`php-laravel`), **Elixir Phoenix / LiveView** (`elixir-phoenix`), **Python FastAPI / Django / Flask** (`python-fastapi-django`), **Rust Axum / Actix / Rocket** (`rust-web`), **Go HTTP** (`go-http`), or **Generic TypeScript** (`generic-ts`) — and can be overridden explicitly.
 - **Multi-Browser Matrix (`plugins.engines[].browsers`):** Configure `["chromium"]`, `["chromium", "firefox"]`, or `["chromium", "firefox", "webkit"]` (WebKit = Safari engine).
 - **Storage & AI Logs (`storage`):** Defaults to `.yanluo/` (auto-gitignored via `.yanluo/.gitignore`) with SQLite history at `.yanluo/history.sqlite` and AI logs at `.yanluo/logs/{failures.md,last-run.json,events.jsonl}`. Override via `storage.dir`, `storage.logs_dir`, `storage.logs_enabled`, or `storage.auto_gitignore`.
-- Generate living product documentation hydrated with the latest SQLite run:
+- **Domains (`domains`):** Optionally group routes and source paths into named domains (with `"critical": true` for gap prioritization) used consistently across coverage, story feature inference, and `yanluo map`.
+- Generate compact machine/agent maps (`yanluo map`) or human-facing living docs (`yanluo docs`):
   ```bash
+  yanluo map . --inject AGENTS.md
+  yanluo map . --format json --with-status --out .yanluo/map.json
   yanluo docs . --format html --out docs/product-spec.html
   yanluo docs . --format md --out docs/product-spec.md
   ```

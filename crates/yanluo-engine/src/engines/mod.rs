@@ -10,6 +10,39 @@ use yanluo_ir::{YanluoProjectConfig, ProjectSpec};
 
 use crate::{driver_runner, DriverSelection, EngineError, FullCheckResult, RunOptions};
 
+/// Resolves the effective `base_url` for an engine: explicit CLI `--base-url` wins,
+/// falling back to the engine's configured `base_url` and finally `plugins.auth.base_url`.
+pub(crate) fn resolve_effective_base_url<'a>(
+    opts: &'a RunOptions,
+    config: &'a YanluoProjectConfig,
+    engine_kind: &str,
+) -> Option<&'a str> {
+    if let Some(u) = opts
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(u);
+    }
+    if let Some(u) = config
+        .plugins
+        .engines
+        .iter()
+        .find(|e| e.kind == engine_kind)
+        .and_then(|e| e.base_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(u);
+    }
+    let auth_url = config.plugins.auth.base_url.trim();
+    if !auth_url.is_empty() {
+        return Some(auth_url);
+    }
+    None
+}
+
 /// Context passed to each modular verification engine plugin when executing.
 pub struct EngineRunContext<'a> {
     pub project_root: &'a Path,
@@ -157,7 +190,7 @@ impl EngineRegistry {
             && !result.spec.http_contracts.is_empty()
             && result.http_report.is_none()
         {
-            if let Some(base_url) = opts.base_url.as_deref() {
+            if let Some(base_url) = resolve_effective_base_url(opts, &result.config, "http-api") {
                 let hr = yanluo_driver_http::verify_http_contracts(&result.spec, base_url)
                     .map_err(|e| EngineError::Driver(e.to_string()))?;
                 result.http_report = Some(hr);

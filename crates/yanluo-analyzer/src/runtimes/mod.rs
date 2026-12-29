@@ -11,8 +11,8 @@ use std::path::Path;
 
 use oxc_ast::ast::Program;
 use yanluo_ir::{
-    ApiMethodSchema, ProjectSpec, RuntimeInfo, RuntimeModuleInfo, RuntimePluginConfig,
-    RuntimeWatchConfig,
+    ApiMethodSchema, DomainRuleConfig, ProjectSpec, RuntimeInfo, RuntimeModuleInfo,
+    RuntimePluginConfig, RuntimeWatchConfig, YanluoProjectConfig,
 };
 
 /// Classifies a changed file into the affected verification engine based on the detected runtime.
@@ -28,6 +28,7 @@ pub struct WatchImpact {
 pub struct RuntimeOptions {
     pub adapter: String,
     pub modules: BTreeMap<String, bool>,
+    pub domains: Vec<DomainRuleConfig>,
 }
 
 impl RuntimeOptions {
@@ -35,6 +36,15 @@ impl RuntimeOptions {
         Self {
             adapter: cfg.adapter.clone(),
             modules: cfg.modules.clone(),
+            domains: Vec::new(),
+        }
+    }
+
+    pub fn from_project_config(cfg: &YanluoProjectConfig) -> Self {
+        Self {
+            adapter: cfg.plugins.runtime.adapter.clone(),
+            modules: cfg.plugins.runtime.modules.clone(),
+            domains: cfg.domains.clone(),
         }
     }
 
